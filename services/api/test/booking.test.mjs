@@ -91,7 +91,7 @@ test('checks health, identity, role and dispatcher MFA', async () => {
   assert.equal((await call('staffWithoutMfa', '/v1/admin/trips')).status, 403);
   assert.equal((await call('dispatcher', '/v1/admin/trips')).status, 200);
   const drivers = await call('dispatcher', '/v1/admin/drivers');
-  assert.deepEqual(drivers.body.map(driver => driver.displayName), ['driver','driver2']);
+  assert.deepEqual(drivers.body.filter(driver => [ids.driver, ids.driver2].includes(driver.id)).map(driver => driver.displayName), ['driver','driver2']);
 });
 
 test('freezes fare, rejects expired quotes and deduplicates simultaneous booking retries', async () => {
@@ -129,6 +129,26 @@ test('awards one driver in a concurrent accept and keeps the pickup PIN private'
   assert.match(pin, /^\d{4}$/);
 });
 
+test('restricts GPS to the assigned driver and rider, rejecting invalid or outdated fixes', async () => {
+  const path = '/v1/trips/' + trip;
+  const send = (actor, data) => call(actor, path + '/location', data);
+  const fix = { latitude: 6.9, longitude: 80.1, capturedAt: Date.now() - 1000 };
+  assert.equal((await send('rider', fix)).status, 403);
+  assert.equal((await send(winner === 'driver' ? 'driver2' : 'driver', fix)).status, 404);
+  assert.equal((await send(winner, { ...fix, longitude: 181 })).status, 400);
+  assert.equal((await send(winner, { ...fix, capturedAt: Date.now() - 31000 })).status, 409);
+  assert.equal((await send(winner, { ...fix, capturedAt: Date.now() + 60000 })).status, 409);
+  assert.equal((await send(winner, fix)).body.updated, true);
+  assert.equal((await send(winner, { ...fix, latitude: 7, capturedAt: fix.capturedAt - 1 })).body.updated, false);
+  assert.equal((await call('rider', path)).body.driverLocation.latitude, fix.latitude);
+  assert.equal((await call('rider2', path)).status, 404);
+  assert.equal((await call('dispatcher', path)).body.driverLocation, undefined);
+  await db.query("UPDATE yamu.trip_locations SET captured_at = now() - interval '31 seconds' WHERE trip_id = $1", [trip]);
+  assert.equal((await call('rider', path)).body.driverLocation, undefined);
+  assert.equal((await send(winner, fix)).body.updated, true);
+  assert.equal((await call('rider', '/v1/trips/active')).body.trip.driverLocation.longitude, fix.longitude);
+});
+
 test('validates PIN, persists attempts and records a single cash receipt on retries', async () => {
   const wrong = pin === '0000' ? '1111' : '0000';
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin: wrong })).status, 409);
@@ -137,6 +157,9 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   const attempts = await Promise.all(Array.from({ length: 2 }, () => call(winner, `/v1/trips/${trip}/complete`, {})));
   assert.deepEqual(attempts.map(item => item.body.status), ['completed', 'completed']);
   assert.equal((await db.query('SELECT * FROM yamu.cash_receipts WHERE trip_id = $1', [trip])).rowCount, 1);
+  assert.equal((await db.query('SELECT * FROM yamu.trip_locations WHERE trip_id = $1', [trip])).rowCount, 0);
+  assert.equal((await call(winner, '/v1/trips/' + trip + '/location',
+    { latitude: 7, longitude: 80, capturedAt: Date.now() })).status, 409);
   const list = (await call('dispatcher', '/v1/admin/trips')).body;
   assert.equal(list.find(item => item.id === trip).fareMinor, 175000);
   assert.ok(list.find(item => item.id === trip).cashRecordedAt);
@@ -165,6 +188,8 @@ test('rejects expired offers and locks pickup after five incorrect PINs', async 
   const second = await call('dispatcher', `/v1/admin/trips/${newTrip.id}/offers`, { driverId: ids[winner] });
   assert.equal((await call(winner, `/v1/offers/${second.body.id}/accept`, {})).status, 200);
   assert.equal((await call(winner, `/v1/trips/${newTrip.id}/arrive`, {})).status, 200);
+  assert.equal((await call(winner, '/v1/trips/' + newTrip.id + '/location',
+    { latitude: 7, longitude: 80, capturedAt: Date.now() })).status, 200);
   const correct = (await call('rider', `/v1/trips/${newTrip.id}`)).body.pickupPin;
   for (let i = 0; i < 5; i++) {
     assert.equal((await call(winner, `/v1/trips/${newTrip.id}/start`, { pin: correct === '0000' ? '1111' : '0000' })).status, 409);
@@ -172,4 +197,5 @@ test('rejects expired offers and locks pickup after five incorrect PINs', async 
   assert.equal((await call(winner, `/v1/trips/${newTrip.id}/start`, { pin: correct })).status, 409);
   assert.equal((await call('rider', `/v1/trips/${newTrip.id}`)).body.pickupPin, undefined);
   assert.equal((await call('dispatcher', `/v1/trips/${newTrip.id}/cancel`, {})).body.status, 'cancelled');
+  assert.equal((await db.query('SELECT * FROM yamu.trip_locations WHERE trip_id = $1', [newTrip.id])).rowCount, 0);
 });

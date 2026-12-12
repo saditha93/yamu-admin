@@ -49,7 +49,7 @@ export class Database implements OnModuleDestroy {
 
   async ready() {
     try {
-      await this.pool.query('SELECT 1 FROM yamu.trips LIMIT 1');
+      await this.pool.query('SELECT 1 FROM yamu.trips t LEFT JOIN yamu.trip_locations l ON l.trip_id = t.id LIMIT 1');
     } catch (error) {
       const code = error instanceof Error && 'code' in error ? error.code : 'unknown';
       console.error('Booking database readiness failed', code);

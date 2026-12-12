@@ -12,11 +12,12 @@ try {
   await client.query('CREATE SCHEMA IF NOT EXISTS yamu');
   await client.query('REVOKE ALL ON SCHEMA yamu FROM PUBLIC');
   await client.query('CREATE TABLE IF NOT EXISTS yamu.migrations (name text PRIMARY KEY)');
-  const name = '001_booking';
-  const applied = await client.query('SELECT 1 FROM yamu.migrations WHERE name = $1', [name]);
-  if (applied.rowCount === 0) {
-    await client.query(await readFile(new URL('../db/001_booking.sql', import.meta.url), 'utf8'));
-    await client.query('INSERT INTO yamu.migrations (name) VALUES ($1)', [name]);
+  for (const name of ['001_booking', '002_trip_location']) {
+    const applied = await client.query('SELECT 1 FROM yamu.migrations WHERE name = $1', [name]);
+    if (!applied.rowCount) {
+      await client.query(await readFile(new URL('../db/' + name + '.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO yamu.migrations (name) VALUES ($1)', [name]);
+    }
   }
   await client.query('COMMIT');
   console.log('Booking migration is applied.');

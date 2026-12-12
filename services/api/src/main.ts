@@ -86,6 +86,18 @@ class BookingController {
     return this.booking.accept(actor, validate(z.uuid(), id));
   }
 
+  @Post('trips/:id/location')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  location(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
+    const point = validate(z.strictObject({
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      capturedAt: z.number().int().positive().max(8640000000000000),
+    }), body);
+    return this.booking.location(actor, validate(z.uuid(), id), point);
+  }
+
   @Post('trips/:id/:action')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

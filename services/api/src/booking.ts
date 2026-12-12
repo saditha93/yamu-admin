@@ -9,12 +9,18 @@ type Action = 'arrive' | 'start' | 'complete' | 'cancel';
 type Trip = {
   id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
+  position: { latitude: number; longitude: number; capturedAt: string } | null;
   updated_at: Date; cash_recorded_at: Date | null;
 };
 type Offer = { id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
-const tripSelect = `SELECT t.*, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at
+const tripSelect = `SELECT t.*, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at,
+  CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
+    'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
-  LEFT JOIN yamu.cash_receipts c ON c.trip_id = t.id`;
+  LEFT JOIN yamu.cash_receipts c ON c.trip_id = t.id
+  LEFT JOIN yamu.trip_locations l ON l.trip_id = t.id
+    AND t.status IN ('assigned','arrived','in_progress')
+    AND l.captured_at > now() - interval '30 seconds'`;
 
 @Injectable()
 export class Booking {
@@ -46,6 +52,7 @@ export class Booking {
       currency: 'LKR',
       status: trip.status,
       version: trip.version,
+      ...(trip.position && actor.id === trip.rider_id ? { driverLocation: trip.position } : {}),
       driverAssigned: trip.driver_id !== null,
       updatedAt: trip.updated_at,
       cashRecordedAt: trip.cash_recorded_at,
@@ -67,6 +74,9 @@ export class Booking {
       `UPDATE yamu.trips SET status = $2, driver_id = $3, version = version + 1,
        updated_at = clock_timestamp() WHERE id = $1 RETURNING version`, [trip.id, status, driver],
     );
+    if (status === 'completed' || status === 'cancelled') {
+      await client.query('DELETE FROM yamu.trip_locations WHERE trip_id = $1', [trip.id]);
+    }
     await this.recordEvent(client, trip.id, result.rows[0].version, actor.id, status);
   }
 
@@ -232,6 +242,28 @@ export class Booking {
     } catch (error) {
       return this.rethrowConflict(error);
     }
+  }
+
+  async location(actor: Actor, id: string, point: { latitude: number; longitude: number; capturedAt: number }) {
+    this.requireRole(actor, 'driver');
+    return this.db.transaction(async client => {
+      const trip = await this.get(id, client, true);
+      if (trip.driver_id !== actor.id) throw new NotFoundException('Ride not found.');
+      if (!['assigned', 'arrived', 'in_progress'].includes(trip.status)) {
+        throw new ConflictException('This ride is closed.');
+      }
+      const age = Date.now() - point.capturedAt;
+      if (age > 30000 || age < -5000) throw new ConflictException('Get a fresh GPS reading.');
+      const result = await client.query(
+        `INSERT INTO yamu.trip_locations AS current_fix (trip_id,latitude,longitude,captured_at)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (trip_id) DO UPDATE SET latitude = EXCLUDED.latitude,
+           longitude = EXCLUDED.longitude, captured_at = EXCLUDED.captured_at
+         WHERE current_fix.captured_at < EXCLUDED.captured_at`,
+        [id, point.latitude, point.longitude, new Date(point.capturedAt)],
+      );
+      return { updated: !!result.rowCount };
+    });
   }
 
   async act(actor: Actor, tripId: string, action: Action, pin?: string) {
