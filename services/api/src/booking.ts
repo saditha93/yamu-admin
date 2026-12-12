@@ -135,6 +135,7 @@ export class Booking {
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
         await this.recordEvent(client, id, 1, actor.id, 'requested');
+        await this.autoOffer(client, id);
         return this.snapshot(await this.get(id, client), actor);
       });
     } catch (error) {
@@ -167,6 +168,72 @@ export class Booking {
       ` WHERE ${owner} = $1 AND t.status = 'completed' AND c.recorded_at IS NOT NULL
         ORDER BY c.recorded_at DESC, t.id DESC LIMIT 20`, [actor.id]);
     return result.rows.map(trip => this.snapshot(trip, actor));
+  }
+
+  async matching(actor: Actor, change?: { routeId: string; enabled: boolean }) {
+    this.requireRole(actor, 'dispatcher');
+    if (change) {
+      const updated = await this.db.pool.query(
+        `UPDATE yamu.service_routes SET auto_offer = $2
+         WHERE id = $1 AND enabled AND (NOT $2 OR (pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL))`,
+        [change.routeId, change.enabled]);
+      if (!updated.rowCount) throw new ConflictException('Configure pickup coordinates before enabling offers.');
+    }
+    return (await this.db.pool.query(
+      `SELECT id,pickup,dropoff,auto_offer AS enabled,
+        (pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL) AS configured
+       FROM yamu.service_routes WHERE enabled ORDER BY pickup,dropoff LIMIT 100`)).rows;
+  }
+
+  async presence(actor: Actor, point: { latitude: number; longitude: number; capturedAt: number } | null) {
+    this.requireRole(actor, 'driver');
+    if (!point) {
+      await this.db.pool.query('DELETE FROM yamu.driver_presence WHERE driver_id = $1', [actor.id]);
+      return { online: false };
+    }
+    const age = Date.now() - point.capturedAt;
+    if (age > 30000 || age < -5000) throw new ConflictException('Get a fresh GPS reading.');
+    return this.db.transaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [actor.id]);
+      const result = await client.query(
+        `INSERT INTO yamu.driver_presence AS last (driver_id,latitude,longitude,captured_at)
+         SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM yamu.trips
+           WHERE driver_id = $1 AND status IN ('assigned','arrived','in_progress'))
+         ON CONFLICT (driver_id) DO UPDATE SET latitude = EXCLUDED.latitude,
+           longitude = EXCLUDED.longitude, captured_at = EXCLUDED.captured_at
+         WHERE last.captured_at <= EXCLUDED.captured_at`,
+        [actor.id, point.latitude, point.longitude, new Date(point.capturedAt)]);
+      return { online: !!result.rowCount };
+    });
+  }
+
+  private async autoOffer(client: PoolClient, id: string) {
+    // Lock one fresh presence row. Concurrent bookings skip a driver already being offered a ride.
+    const candidate = await client.query<{ driver_id: string }>(
+      `WITH candidates AS (
+        SELECT p.driver_id, power(sin(radians(p.latitude - r.pickup_lat)/2),2)
+          + cos(radians(p.latitude))*cos(radians(r.pickup_lat))
+          * power(sin(radians(p.longitude - r.pickup_lon)/2),2) AS distance_key
+        FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_id
+        JOIN yamu.service_routes r ON r.id = q.route_id
+        CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id
+        WHERE t.id = $1 AND r.auto_offer AND r.enabled AND a.enabled AND a.role = 'driver'
+          AND p.captured_at > now() - interval '30 seconds'
+          AND NOT EXISTS (SELECT 1 FROM yamu.trips busy WHERE busy.driver_id = p.driver_id
+            AND busy.status IN ('assigned','arrived','in_progress'))
+          AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
+            WHERE o.driver_id=p.driver_id AND open.status='requested' AND o.expires_at > now())
+        ORDER BY distance_key,p.driver_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED
+      )
+      SELECT driver_id FROM candidates WHERE distance_key <= power(sin(5.0/(2*6371)),2)`, [id]);
+    if (!candidate.rowCount) return;
+    // A fresh statement sees offers committed while the candidate scan was running.
+    await client.query(
+      `INSERT INTO yamu.offers(trip_id,driver_id)
+       SELECT $1,$2 WHERE NOT EXISTS (
+         SELECT 1 FROM yamu.offers o JOIN yamu.trips t ON t.id=o.trip_id
+         WHERE o.driver_id=$2 AND t.status='requested' AND o.expires_at > clock_timestamp()
+       )`, [id, candidate.rows[0].driver_id]);
   }
 
   async drivers(actor: Actor) {
@@ -236,6 +303,8 @@ export class Booking {
            AND accepted_at IS NULL AND expires_at > clock_timestamp() RETURNING id`, [offerId],
         );
         if (!accepted.rowCount) throw new ConflictException('This offer has expired.');
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [actor.id]);
+        await client.query('DELETE FROM yamu.driver_presence WHERE driver_id = $1', [actor.id]);
         await this.setStatus(client, trip, actor, 'assigned', actor.id);
         return this.snapshot(await this.get(trip.id, client), actor);
       });

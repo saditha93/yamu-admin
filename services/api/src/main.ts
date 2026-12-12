@@ -66,6 +66,26 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   queue(@Req() { actor }: ActorRequest) { return this.booking.dispatchQueue(actor); }
 
+  @Get('admin/matching')
+  @Header('Cache-Control', 'no-store')
+  matching(@Req() { actor }: ActorRequest) { return this.booking.matching(actor); }
+
+  @Post('admin/matching')
+  @HttpCode(200)
+  setMatching(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.matching(actor, validate(z.strictObject({ routeId: z.uuid(), enabled: z.boolean() }), body));
+  }
+
+  @Post('drivers/me/presence')
+  @HttpCode(200)
+  presence(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    const data = validate(z.strictObject({ point: z.strictObject({
+      latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180),
+      capturedAt: z.number().int().positive().max(8640000000000000),
+    }).nullable() }), body);
+    return this.booking.presence(actor, data.point);
+  }
+
   @Get('admin/drivers')
   @Header('Cache-Control', 'no-store')
   drivers(@Req() { actor }: ActorRequest) { return this.booking.drivers(actor); }

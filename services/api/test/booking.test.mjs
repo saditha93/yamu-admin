@@ -199,3 +199,59 @@ test('rejects expired offers and locks pickup after five incorrect PINs', async 
   assert.equal((await call('dispatcher', `/v1/trips/${newTrip.id}/cancel`, {})).body.status, 'cancelled');
   assert.equal((await db.query('SELECT * FROM yamu.trip_locations WHERE trip_id = $1', [newTrip.id])).rowCount, 0);
 });
+
+test('automatic offers require configured routes and fresh nearby drivers, with manual fallback', async () => {
+  const mode = '/v1/admin/matching';
+  const setting = { routeId, enabled: true };
+  const presence = '/v1/drivers/me/presence';
+  const point = { latitude: 7, longitude: 81, capturedAt: Date.now() };
+  assert.equal((await call('driver', mode, setting)).status, 403);
+  assert.equal((await call('staffWithoutMfa', mode, setting)).status, 403);
+  assert.equal((await call('dispatcher', mode, setting)).status, 409);
+  assert.equal((await call('rider', presence, { point })).status, 403);
+  await db.query('UPDATE yamu.service_routes SET pickup_lat=7, pickup_lon=81 WHERE id=$1', [routeId]);
+  assert.equal((await call('dispatcher', mode, setting)).status, 200);
+  const report = async (driver, latitude) => {
+    const result = await call(driver, presence, { point: { ...point, latitude, capturedAt: Date.now() } });
+    assert.equal(result.body.online, true);
+  };
+  const check = async expected => {
+    const booking = await call('rider', '/v1/trips', { quoteId: await makeQuote('rider') });
+    assert.equal(booking.status, 200);
+    const id = booking.body.id;
+    const offers = await db.query('SELECT driver_id FROM yamu.offers WHERE trip_id=$1', [id]);
+    assert.deepEqual(offers.rows.map(row => row.driver_id), expected ? [ids[expected]] : []);
+    assert.equal((await call('rider', '/v1/trips/' + id + '/cancel', {})).status, 200);
+  };
+  await report('driver', 7.01);
+  await report('driver2', 7.002);
+  await check('driver2');
+  await db.query("UPDATE yamu.driver_presence SET captured_at=now()-interval '1 minute' WHERE driver_id=$1", [ids.driver2]);
+  await check('driver');
+  await report('driver', 7.2);
+  await check(null);
+  await report('driver', 7);
+  assert.equal((await call('driver', presence, { point: null })).body.online, false);
+  await check(null);
+  await report('driver2', 7);
+  assert.equal((await call('dispatcher', mode, { ...setting, enabled: false })).status, 200);
+  await check(null);
+  await call('driver2', presence, { point: null });
+});
+
+test('simultaneous requests do not double-offer a single nearby driver', async () => {
+  const mode = '/v1/admin/matching';
+  assert.equal((await call('dispatcher', mode, { routeId, enabled: true })).status, 200);
+  const point = { latitude: 7, longitude: 81, capturedAt: Date.now() };
+  assert.equal((await call('driver', '/v1/drivers/me/presence', { point })).body.online, true);
+  const riders = ['rider', 'rider2'];
+  const quotes = await Promise.all(riders.map(makeQuote));
+  const rides = await Promise.all(riders.map((actor, i) => call(actor, '/v1/trips', { quoteId: quotes[i] })));
+  assert.deepEqual(rides.map(row => row.status), [200, 200]);
+  const offered = await db.query('SELECT driver_id FROM yamu.offers WHERE trip_id = ANY($1::uuid[])',
+    [rides.map(row => row.body.id)]);
+  assert.deepEqual(offered.rows, [{ driver_id: ids.driver }]);
+  for (const ride of rides) await call('dispatcher', '/v1/trips/' + ride.body.id + '/cancel', {});
+  await call('driver', '/v1/drivers/me/presence', { point: null });
+  await call('dispatcher', mode, { routeId, enabled: false });
+});

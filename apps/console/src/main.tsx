@@ -137,6 +137,37 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
   </div>;
 }
 
+type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: boolean; enabled: boolean };
+
+function Matching({ auth }: { auth: SupabaseClient }) {
+  const [routes, setRoutes] = useState<MatchingRoute[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function load(route?: MatchingRoute) {
+    setBusy(true);
+    setError('');
+    try {
+      const change = route ? { routeId: route.id, enabled: !route.enabled } : undefined;
+      setRoutes(await call<MatchingRoute[]>(auth, 'admin/matching', change));
+    } catch { setError('Could not confirm automatic offers. Refresh settings.'); }
+    finally { setBusy(false); }
+  }
+  return <details className="surface matching" onToggle={event => {
+    if (event.currentTarget.open && !busy) void load();
+  }}>
+    <summary>Automatic driver offers</summary>
+    <p>For new rides, offer to the closest available driver within 5 km. Drivers must accept. Manual dispatch remains available.</p>
+    <button className="secondary" disabled={busy} onClick={() => void load()}>Refresh settings</button>
+    {error && <p role="alert">{error}</p>}
+    {routes.map(route => <div key={route.id}>
+      <span>{route.pickup} → {route.dropoff}</span>
+      <button className="secondary" disabled={busy || !!error || !route.configured}
+        onClick={() => void load(route)}>{!route.configured ? 'Pickup coordinates required' :
+          route.enabled ? 'Pause automatic offers' : 'Enable automatic offers'}</button>
+    </div>)}
+  </details>;
+}
+
 function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
   const [connectionError, setConnectionError] = useState('');
@@ -202,6 +233,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
+      <Matching auth={auth} />
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">

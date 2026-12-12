@@ -1,13 +1,13 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 
-const reads = new Set(['me', 'admin/trips', 'admin/drivers']);
+const reads = new Set(['me', 'admin/trips', 'admin/drivers', 'admin/matching']);
 const offer = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/offers$/i;
 
 export default {
   async fetch(request) {
     const path = new URL(request.url).searchParams.get('path');
     const allowed = request.method === 'GET' ? reads.has(path)
-      : request.method === 'POST' && offer.test(path);
+      : request.method === 'POST' && (offer.test(path) || path === 'admin/matching');
     if (process.env.VERCEL_TARGET_ENV !== 'staging' || !allowed) {
       return new Response(null, { status: 404 });
     }

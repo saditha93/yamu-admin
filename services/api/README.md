@@ -19,3 +19,11 @@ Apply migration 002 before deploying the API. Grant the runtime role SELECT, INS
 During an assigned, arrived or in-progress ride the assigned driver can opt in to POST /v1/trips/:id/location with latitude, longitude and capturedAt in epoch milliseconds. Only the rider receives driverLocation through trip reads. The app polls approximately every five seconds while open. Opening Google Maps sends the selected point to Google and displays a snapshot. Return to Rider to refresh.
 
 Only the latest fix is stored. Stopping updates leaves the last fix readable for up to 30 seconds from capture. Completion and cancellation delete it. A ride left open retains the last fix in storage until closed. No background tracking or pre-assignment matching is included.
+
+## Nearby dispatch pilot
+
+Apply 003_nearby before using these endpoints. Grant the runtime role SELECT, INSERT, UPDATE and DELETE on yamu.driver_presence and UPDATE(auto_offer) on yamu.service_routes. Set verified pickup_lat and pickup_lon on each supported route. Dispatchers with MFA can then enable or pause automatic offers per route in Admin. All routes start with automatic offers off.
+
+Drivers choose Find nearby rides to share a foreground position with dispatch. Matching uses only the last 30 seconds of positions and a 5 km straight-line radius. Each new booking attempts one offer, skipping unavailable drivers and drivers with outstanding offers. The driver must still accept. If nobody qualifies or the offer expires, dispatch can send an offer manually. No automated retries or road travel time estimates are included.
+
+Stopping availability or accepting a ride removes the presence row. Stale rows are excluded from matching. Configure a retention job before production to remove abandoned positions after app termination. In-trip sharing requires a separate opt-in.

@@ -100,3 +100,7 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 
 .receipt { display: grid; gap: .3rem; padding: 1rem; border-radius: .8rem; background: #e7f4ed; color: #164b37; }
 .receipt span, .receipt time { font-size: .9rem; }
+
+.matching { margin-bottom: 18px; padding: 16px; }
+.matching summary { font-weight: 700; cursor: pointer; }
+.matching > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
