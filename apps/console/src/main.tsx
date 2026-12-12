@@ -24,7 +24,10 @@ function Brand() {
 async function call<T>(auth: SupabaseClient, path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const { data } = await auth.auth.getSession();
   if (!data.session) throw new Error('Sign in to continue.');
-  const response = await fetch(new URL('/v1/' + path, apiUrl), {
+  const endpoint = import.meta.env.PROD && environment === 'staging'
+    ? '/api/dispatch?path=' + encodeURIComponent(path)
+    : new URL('/v1/' + path, apiUrl);
+  const response = await fetch(endpoint, {
     method: body ? 'POST' : 'GET',
     cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(7000)]) : AbortSignal.timeout(7000),
@@ -102,7 +105,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
   return <div className="access">
     <header><Brand /></header>
     <main className="access-layout">
-      <section className="intro"><p>Uva Province</p><h1>Dispatch for Badulla and Ella</h1><p>See who’s waiting, assign a driver, and follow each trip from pickup to drop-off.</p></section>
+      <section className="intro"><h1>Ride dispatch</h1><p>See who’s waiting, assign a driver, and follow each trip from pickup to drop-off.</p></section>
       <form className="surface access-form" onSubmit={submit}>
         {verified ? <h2>Authenticator verified</h2> : factor ? <>
           <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
@@ -185,7 +188,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   return <div className="workspace">
     <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
     <main className="main">
-      <div className="page-title"><div><p>Badulla · Ella</p><h1>Ride dispatch</h1></div>
+      <div className="page-title"><h1>Ride dispatch</h1>
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>

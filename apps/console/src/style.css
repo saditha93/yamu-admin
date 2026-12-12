@@ -40,7 +40,6 @@ header {
 
 .main, .access-layout { width: min(1320px, 100%); margin: auto; padding: clamp(1.2rem, 5vw, 4rem); }
 .page-title, .panel-head { display: flex; gap: 1rem; justify-content: space-between; align-items: end; }
-.page-title p, .intro > p:first-child { font-weight: 700; color: var(--muted); margin-bottom: .6rem; }
 .refresh { color: var(--muted); font-size: .86rem; }
 .access-layout { display: grid; grid-template-columns: 1.25fr 1fr; gap: clamp(1.5rem, 6vw, 6rem); align-items: center; min-height: 65vh; max-width: 1120px; }
 .intro h1 { max-width: 12ch; }
