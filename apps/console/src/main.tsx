@@ -1,0 +1,196 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { useEffect, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import './style.css';
+
+type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
+type Trip = { id: string; pickup: string; dropoff: string; fareMinor: number; status: TripStatus; updatedAt: string; version: number };
+type Driver = { id: string; displayName: string; available: boolean };
+const statuses: Record<TripStatus, string> = {
+  requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
+  in_progress: 'On trip', completed: 'Completed', cancelled: 'Cancelled',
+};
+const apiUrl = import.meta.env.VITE_API_URL;
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const environment = import.meta.env.VITE_APP_ENV ?? 'local';
+const currency = new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', maximumFractionDigits: 2 });
+const time = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', hour: 'numeric', minute: '2-digit' });
+
+function Brand() {
+  return <div className="brand"><img src="/yamu-logo.png" alt="" /><strong>yamu.taxi</strong><span>Dispatch</span></div>;
+}
+
+async function call<T>(auth: SupabaseClient, path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const { data } = await auth.auth.getSession();
+  if (!data.session) throw new Error('Sign in to continue.');
+  const response = await fetch(new URL('/v1/' + path, apiUrl), {
+    method: body ? 'POST' : 'GET',
+    cache: 'no-store',
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(7000)]) : AbortSignal.timeout(7000),
+    headers: { Authorization: 'Bearer ' + data.session.access_token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.message === 'string' ? result.message : 'Could not load dispatch.');
+  return result;
+}
+
+function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
+  const [factor, setFactor] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = new FormData(event.currentTarget);
+    setError('');
+    setBusy(true);
+    try {
+      if (factor) {
+        const { error } = await auth.auth.mfa.challengeAndVerify({ factorId: factor, code: String(input.get('code')) });
+        if (error) throw new Error('That verification code did not work. Try again.');
+        const user = await call<{ role: string }>(auth, 'me');
+        if (user.role !== 'dispatcher') throw new Error('This account does not have dispatch access.');
+        onReady();
+      } else {
+        const outcome = await auth.auth.signInWithPassword({ email: String(input.get('email')), password: String(input.get('password')) });
+        if (outcome.error) throw new Error('Check your email and password, then try again.');
+        const { data } = await auth.auth.mfa.listFactors();
+        const enrolled = data?.totp.find(item => item.status === 'verified');
+        if (!enrolled) throw new Error('Ask your team lead to set up your authenticator.');
+        setFactor(enrolled.id);
+      }
+    } catch (failure) {
+      if (!factor) await auth.auth.signOut({ scope: 'local' });
+      setError(failure instanceof Error ? failure.message : 'Could not sign in.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="access">
+    <header><Brand /></header>
+    <main className="access-layout">
+      <section className="intro"><p>Uva Province</p><h1>Dispatch for Badulla and Ella</h1><p>See who’s waiting, assign a driver, and follow each trip from pickup to drop-off.</p></section>
+      <form className="surface access-form" onSubmit={submit}>
+        <h2>{factor ? 'Verify your sign-in' : 'Staff sign-in'}</h2>
+        {factor ? <label>Authenticator code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required /></label> : <>
+          <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
+          <label>Password<input type="password" name="password" autoComplete="current-password" required /></label>
+        </>}
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>{busy ? 'Checking…' : factor ? 'Verify' : 'Continue'}</button>
+        {factor && <button className="secondary" type="button" disabled={busy} onClick={async () => {
+          await auth.auth.signOut({ scope: 'local' }); setFactor(''); setError('');
+        }}>Back to sign-in</button>}
+      </form>
+    </main>
+  </div>;
+}
+
+function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
+  const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
+  const [connectionError, setConnectionError] = useState('');
+  const [actionMessage, setActionMessage] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [driverId, setDriverId] = useState('');
+  const [filter, setFilter] = useState<'all' | 'waiting'>('all');
+  const [refresh, setRefresh] = useState(0);
+  const [sending, setSending] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (document.visibilityState === 'visible') {
+        try {
+          const [trips, drivers] = await Promise.all([
+            call<Trip[]>(auth, 'admin/trips', undefined, controller.signal),
+            call<Driver[]>(auth, 'admin/drivers', undefined, controller.signal),
+          ]);
+          if (!controller.signal.aborted) { setData({ trips, drivers, checkedAt: new Date() }); setConnectionError(''); }
+        } catch (failure) {
+          if (!controller.signal.aborted) setConnectionError(failure instanceof Error ? failure.message : 'Dispatch is unavailable.');
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [auth, refresh]);
+
+  const trips = data?.trips ?? [];
+  const waiting = trips.filter(trip => trip.status === 'requested').length;
+  const active = trips.filter(trip => ['assigned', 'arrived', 'in_progress'].includes(trip.status)).length;
+  const shown = filter === 'waiting' ? trips.filter(trip => trip.status === 'requested') : trips;
+  const selected = selectedId ? shown.find(trip => trip.id === selectedId) : shown[0];
+  const drivers = (data?.drivers ?? []).filter(driver => driver.available);
+
+  async function sendOffer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected || !driverId || sending) return;
+    setSending(true);
+    setActionMessage('');
+    try {
+      const sent = await call<{ expiresAt: string }>(auth, 'admin/trips/' + selected.id + '/offers', { driverId });
+      setActionMessage('Offer sent. It expires at ' + time.format(new Date(sent.expiresAt)) + '.');
+      setRefresh(value => value + 1);
+    } catch (failure) {
+      setActionMessage(failure instanceof Error ? failure.message : 'Could not send the offer.');
+    } finally { setSending(false); }
+  }
+
+  return <div className="workspace">
+    <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
+    <main className="main">
+      <div className="page-title"><div><p>Badulla · Ella</p><h1>Ride dispatch</h1></div>
+        <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
+      {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
+      <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
+      <div className="panels">
+        <section className="surface queue" aria-labelledby="queue-heading">
+          <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
+            <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); setActionMessage(''); setDriverId(''); }}>All rides</button>
+            <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); setActionMessage(''); setDriverId(''); }}>Waiting</button>
+          </div></div>
+          {shown.length ? <ul className="trip-list">{shown.map(trip => <li key={trip.id}>
+            <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setActionMessage(''); setDriverId(''); }}>
+              <div><strong>{trip.pickup} → {trip.dropoff}</strong><span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
+              <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
+            </button>
+          </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}
+        </section>
+        <section className="surface details" aria-labelledby="details-heading">
+          <h2 id="details-heading">Ride details</h2>
+          {selected ? <>
+            <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
+            <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {selected.status === 'requested' && <form onSubmit={sendOffer}>
+              <label>Eligible driver<select value={driverId} onChange={event => setDriverId(event.target.value)} required disabled={sending || !!connectionError}>
+                <option value="">{drivers.length ? 'Choose a driver' : 'No drivers available'}</option>
+                {drivers.map(driver => <option key={driver.id} value={driver.id}>{driver.displayName}</option>)}
+              </select></label>
+              <button className="primary" disabled={!driverId || sending || !!connectionError}>{sending ? 'Sending…' : 'Send offer'}</button>
+            </form>}
+            {actionMessage && <p className="feedback" role="status">{actionMessage}</p>}
+          </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
+        </section>
+      </div>
+    </main>
+  </div>;
+}
+
+function App({ auth }: { auth: SupabaseClient }) {
+  const [signedIn, setSignedIn] = useState(false);
+  return signedIn ? <Dispatch auth={auth} onSignOut={() => {
+    setSignedIn(false);
+    void auth.auth.signOut({ scope: 'local' });
+  }} /> : <SignIn auth={auth} onReady={() => setSignedIn(true)} />;
+}
+
+const root = createRoot(document.getElementById('root')!);
+if (apiUrl && supabaseUrl && supabaseKey) {
+  const auth = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, detectSessionInUrl: false } });
+  root.render(<App auth={auth} />);
+} else {
+  root.render(<><header><Brand /></header><main className="main"><h1>Dispatch setup</h1><p>Connect this console to its API and Supabase project to sign in.</p></main></>);
+}

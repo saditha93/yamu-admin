@@ -1,0 +1,269 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { PoolClient } from 'pg';
+import { Actor, Role } from './auth.js';
+import { Database } from './database.js';
+
+type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
+type Action = 'arrive' | 'start' | 'complete' | 'cancel';
+type Trip = {
+  id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
+  failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
+  updated_at: Date; cash_recorded_at: Date | null;
+};
+type Offer = { id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
+const tripSelect = `SELECT t.*, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at
+  FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
+  LEFT JOIN yamu.cash_receipts c ON c.trip_id = t.id`;
+
+@Injectable()
+export class Booking {
+  private readonly pinSecret: string;
+
+  constructor(private readonly db: Database) {
+    this.pinSecret = process.env.PICKUP_PIN_SECRET ?? '';
+    if (!/^[a-f0-9]{64}$/i.test(this.pinSecret)) {
+      throw new Error('PICKUP_PIN_SECRET must contain 32 random bytes encoded as hex.');
+    }
+  }
+
+  private requireRole(actor: Actor, role: Role) {
+    if (actor.role !== role) throw new ForbiddenException('This action is unavailable for your role.');
+  }
+
+  private pickupPin(trip: Trip) {
+    const digest = createHmac('sha256', Buffer.from(this.pinSecret, 'hex'))
+      .update(`${trip.id}:${trip.driver_id}`).digest();
+    return String(digest.readUInt32BE() % 10000).padStart(4, '0');
+  }
+
+  private snapshot(trip: Trip, actor: Actor) {
+    return {
+      id: trip.id,
+      pickup: trip.pickup,
+      dropoff: trip.dropoff,
+      fareMinor: trip.fare_minor,
+      currency: 'LKR',
+      status: trip.status,
+      version: trip.version,
+      driverAssigned: trip.driver_id !== null,
+      updatedAt: trip.updated_at,
+      cashRecordedAt: trip.cash_recorded_at,
+      ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
+        ? { pickupPin: this.pickupPin(trip) } : {}),
+    };
+  }
+
+  private async get(id: string, client: PoolClient, lock = false) {
+    const result = await client.query<Trip>(
+      tripSelect + ' WHERE t.id = $1' + (lock ? ' FOR UPDATE OF t' : ''), [id],
+    );
+    if (!result.rows[0]) throw new NotFoundException('Ride not found.');
+    return result.rows[0];
+  }
+
+  private async setStatus(client: PoolClient, trip: Trip, actor: Actor, status: Status, driver = trip.driver_id) {
+    const result = await client.query<{ version: number }>(
+      `UPDATE yamu.trips SET status = $2, driver_id = $3, version = version + 1,
+       updated_at = clock_timestamp() WHERE id = $1 RETURNING version`, [trip.id, status, driver],
+    );
+    await this.recordEvent(client, trip.id, result.rows[0].version, actor.id, status);
+  }
+
+  private async recordEvent(client: PoolClient, id: string, version: number, actorId: string, status: Status) {
+    await client.query(
+      'INSERT INTO yamu.trip_events (trip_id,version,actor_id,status) VALUES ($1,$2,$3,$4)',
+      [id, version, actorId, status],
+    );
+  }
+
+  private rethrowConflict(error: unknown) {
+    const failure = error as { code?: string; constraint?: string };
+    if (failure?.code === '23505' && failure.constraint === 'one_active_ride_per_rider') {
+      throw new ConflictException('You already have an active ride.');
+    }
+    if (failure?.code === '23505' && failure.constraint === 'one_active_ride_per_driver') {
+      throw new ConflictException('This driver already has an active ride.');
+    }
+    throw error;
+  }
+
+  async routes(actor: Actor) {
+    this.requireRole(actor, 'rider');
+    return (await this.db.pool.query(
+      'SELECT id, pickup, dropoff FROM yamu.service_routes WHERE enabled ORDER BY pickup, dropoff LIMIT 100',
+    )).rows;
+  }
+
+  async quote(actor: Actor, routeId: string) {
+    this.requireRole(actor, 'rider');
+    const result = await this.db.pool.query(
+      `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor)
+       SELECT $1,id,pickup,dropoff,fare_minor FROM yamu.service_routes WHERE id = $2 AND enabled
+       RETURNING id,pickup,dropoff,fare_minor AS "fareMinor",expires_at AS "expiresAt"`, [actor.id, routeId],
+    );
+    if (!result.rows[0]) throw new NotFoundException('This route is unavailable.');
+    return { ...result.rows[0], currency: 'LKR' };
+  }
+
+  async book(actor: Actor, quoteId: string) {
+    this.requireRole(actor, 'rider');
+    try {
+      return await this.db.transaction(async client => {
+        const quote = await client.query(
+          'SELECT id FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
+        );
+        if (!quote.rows[0]) throw new NotFoundException('Quote not found.');
+        const existing = await client.query<{ id: string }>('SELECT id FROM yamu.trips WHERE quote_id = $1', [quoteId]);
+        if (existing.rows[0]) return this.snapshot(await this.get(existing.rows[0].id, client), actor);
+
+        const inserted = await client.query<{ id: string }>(
+          `INSERT INTO yamu.trips (quote_id,rider_id)
+           SELECT q.id,q.rider_id FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
+           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled RETURNING id`, [quoteId],
+        );
+        if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
+        const id = inserted.rows[0].id;
+        await this.recordEvent(client, id, 1, actor.id, 'requested');
+        return this.snapshot(await this.get(id, client), actor);
+      });
+    } catch (error) {
+      return this.rethrowConflict(error);
+    }
+  }
+
+  async readTrip(actor: Actor, id: string) {
+    return this.db.transaction(async client => {
+      const trip = await this.get(id, client);
+      if (actor.role !== 'dispatcher' && actor.id !== trip.rider_id && actor.id !== trip.driver_id) {
+        throw new NotFoundException('Ride not found.');
+      }
+      return this.snapshot(trip, actor);
+    });
+  }
+
+  async activeTrip(actor: Actor) {
+    if (actor.role === 'dispatcher') throw new ForbiddenException();
+    const result = await this.db.pool.query<Trip>(tripSelect +
+      ` WHERE t.status IN ('requested','assigned','arrived','in_progress')
+        AND (t.rider_id = $1 OR t.driver_id = $1) LIMIT 1`, [actor.id]);
+    return { trip: result.rows[0] ? this.snapshot(result.rows[0], actor) : null };
+  }
+
+  async drivers(actor: Actor) {
+    this.requireRole(actor, 'dispatcher');
+    return (await this.db.pool.query(
+      `SELECT a.id, a.display_name AS "displayName",
+          NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id
+            AND t.status IN ('assigned','arrived','in_progress')) AS available
+        FROM yamu.accounts a WHERE a.role = 'driver' AND a.enabled ORDER BY a.display_name LIMIT 100`,
+    )).rows;
+  }
+
+  async dispatchQueue(actor: Actor) {
+    this.requireRole(actor, 'dispatcher');
+    const result = await this.db.pool.query<Trip>(tripSelect + ' ORDER BY t.updated_at DESC,t.id DESC LIMIT 50');
+    return result.rows.map(trip => this.snapshot(trip, actor));
+  }
+
+  async offer(actor: Actor, tripId: string, driverId: string) {
+    this.requireRole(actor, 'dispatcher');
+    return this.db.transaction(async client => {
+      const trip = await this.get(tripId, client, true);
+      if (trip.status !== 'requested') throw new ConflictException('This ride is no longer waiting.');
+      const existing = await client.query<Offer>(
+        `SELECT * FROM yamu.offers WHERE trip_id = $1 AND driver_id = $2
+         AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [tripId, driverId],
+      );
+      if (existing.rows[0]) return this.offerView(existing.rows[0]);
+      const result = await client.query<Offer>(
+        `INSERT INTO yamu.offers (trip_id,driver_id)
+         SELECT $1,a.id FROM yamu.accounts a WHERE a.id = $2 AND a.role = 'driver' AND a.enabled
+         AND NOT EXISTS (SELECT 1 FROM yamu.trips WHERE driver_id = a.id
+           AND status IN ('assigned','arrived','in_progress')) RETURNING *`, [tripId, driverId],
+      );
+      if (!result.rows[0]) throw new ConflictException('This driver is unavailable.');
+      return this.offerView(result.rows[0]);
+    });
+  }
+
+  private offerView(offer: Offer) {
+    return { id: offer.id, tripId: offer.trip_id, expiresAt: offer.expires_at };
+  }
+
+  async offers(actor: Actor) {
+    this.requireRole(actor, 'driver');
+    return (await this.db.pool.query(
+      `SELECT o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",
+              q.pickup,q.dropoff,q.fare_minor AS "fareMinor", 'LKR' AS currency
+       FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
+       WHERE o.driver_id = $1 AND o.expires_at > clock_timestamp() AND t.status = 'requested'
+       ORDER BY o.expires_at LIMIT 20`, [actor.id],
+    )).rows;
+  }
+
+  async accept(actor: Actor, offerId: string) {
+    this.requireRole(actor, 'driver');
+    try {
+      return await this.db.transaction(async client => {
+        const result = await client.query<Offer>('SELECT * FROM yamu.offers WHERE id = $1 AND driver_id = $2', [offerId, actor.id]);
+        const offer = result.rows[0];
+        if (!offer) throw new NotFoundException('Offer not found.');
+        const trip = await this.get(offer.trip_id, client, true);
+        if (offer.accepted_at && trip.driver_id === actor.id && trip.status !== 'cancelled') return this.snapshot(trip, actor);
+        if (trip.status !== 'requested') throw new ConflictException('This ride has already been taken or closed.');
+        const accepted = await client.query(
+          `UPDATE yamu.offers SET accepted_at = clock_timestamp() WHERE id = $1
+           AND accepted_at IS NULL AND expires_at > clock_timestamp() RETURNING id`, [offerId],
+        );
+        if (!accepted.rowCount) throw new ConflictException('This offer has expired.');
+        await this.setStatus(client, trip, actor, 'assigned', actor.id);
+        return this.snapshot(await this.get(trip.id, client), actor);
+      });
+    } catch (error) {
+      return this.rethrowConflict(error);
+    }
+  }
+
+  async act(actor: Actor, tripId: string, action: Action, pin?: string) {
+    const result = await this.db.transaction(async client => {
+      const trip = await this.get(tripId, client, true);
+      if (action === 'cancel') {
+        if (actor.id !== trip.rider_id && actor.role !== 'dispatcher') throw new NotFoundException('Ride not found.');
+        if (trip.status === 'cancelled') return this.snapshot(trip, actor);
+        if (!['requested', 'assigned', 'arrived'].includes(trip.status)) {
+          throw new ConflictException('Contact dispatch for help with this ride.');
+        }
+        await this.setStatus(client, trip, actor, 'cancelled');
+      } else {
+        if (actor.role !== 'driver' || actor.id !== trip.driver_id) throw new NotFoundException('Ride not found.');
+        const transitions = { arrive: ['assigned', 'arrived'], start: ['arrived', 'in_progress'], complete: ['in_progress', 'completed'] } as const;
+        const [from, to] = transitions[action];
+        if (trip.status === to) return this.snapshot(trip, actor);
+        if (trip.status !== from) throw new ConflictException('Refresh this ride before continuing.');
+        if (action === 'start') {
+          if (trip.failed_pin_attempts >= 5) return 'locked';
+          if (!pin || !timingSafeEqual(Buffer.from(this.pickupPin(trip)), Buffer.from(pin))) {
+            await client.query(
+              'UPDATE yamu.trips SET failed_pin_attempts = failed_pin_attempts + 1 WHERE id = $1', [trip.id],
+            );
+            if (trip.failed_pin_attempts === 4) {
+              await this.setStatus(client, trip, actor, 'arrived');
+            }
+            return trip.failed_pin_attempts === 4 ? 'locked' : 'incorrect';
+          }
+        }
+        await this.setStatus(client, trip, actor, to);
+        if (action === 'complete') {
+          await client.query('INSERT INTO yamu.cash_receipts (trip_id,driver_id,fare_minor) VALUES ($1,$2,$3)', [trip.id, actor.id, trip.fare_minor]);
+        }
+      }
+      return this.snapshot(await this.get(tripId, client), actor);
+    });
+
+    // Report PIN failures after the transaction commits the attempt count.
+    if (result === 'locked') throw new ConflictException('Pickup PIN locked. Contact dispatch.');
+    if (result === 'incorrect') throw new ConflictException('This pickup PIN does not match.');
+    return result;
+  }
+}

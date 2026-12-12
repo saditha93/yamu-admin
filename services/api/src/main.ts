@@ -1,0 +1,118 @@
+import 'reflect-metadata';
+import {
+  BadRequestException, Body, Controller, Get, Header, HttpCode, Module, Param,
+  Post, Req, UseGuards,
+} from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { z } from 'zod';
+import { AccountGuard, ActorRequest } from './auth.js';
+import { Booking } from './booking.js';
+import { Database } from './database.js';
+
+function validate<T>(schema: z.ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) throw new BadRequestException('Check the ride details and try again.');
+  return parsed.data;
+}
+
+@Controller('health')
+class HealthController {
+  constructor(private readonly db: Database) {}
+
+  @Get()
+  live() { return { status: 'ok' }; }
+
+  @Get('ready')
+  ready() { return this.db.ready(); }
+}
+
+@Controller('v1')
+@UseGuards(AccountGuard)
+class BookingController {
+  constructor(private readonly booking: Booking) {}
+
+  @Get('me')
+  me(@Req() { actor }: ActorRequest) { return actor; }
+
+  @Get('routes')
+  routes(@Req() { actor }: ActorRequest) { return this.booking.routes(actor); }
+
+  @Post('quotes')
+  quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.quote(actor, validate(z.strictObject({ routeId: z.uuid() }), body).routeId);
+  }
+
+  @Post('trips')
+  @HttpCode(200)
+  book(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.book(actor, validate(z.strictObject({ quoteId: z.uuid() }), body).quoteId);
+  }
+
+  @Get('trips/active')
+  @Header('Cache-Control', 'no-store')
+  active(@Req() { actor }: ActorRequest) { return this.booking.activeTrip(actor); }
+
+  @Get('trips/:id')
+  @Header('Cache-Control', 'no-store')
+  trip(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    return this.booking.readTrip(actor, validate(z.uuid(), id));
+  }
+
+  @Get('admin/trips')
+  @Header('Cache-Control', 'no-store')
+  queue(@Req() { actor }: ActorRequest) { return this.booking.dispatchQueue(actor); }
+
+  @Get('admin/drivers')
+  @Header('Cache-Control', 'no-store')
+  drivers(@Req() { actor }: ActorRequest) { return this.booking.drivers(actor); }
+
+  @Post('admin/trips/:id/offers')
+  @HttpCode(200)
+  offer(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
+    return this.booking.offer(actor, validate(z.uuid(), id), validate(z.strictObject({ driverId: z.uuid() }), body).driverId);
+  }
+
+  @Get('drivers/me/offers')
+  @Header('Cache-Control', 'no-store')
+  offers(@Req() { actor }: ActorRequest) { return this.booking.offers(actor); }
+
+  @Post('offers/:id/accept')
+  @HttpCode(200)
+  accept(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    return this.booking.accept(actor, validate(z.uuid(), id));
+  }
+
+  @Post('trips/:id/:action')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  act(@Req() { actor }: ActorRequest, @Param() params: unknown, @Body() body: unknown) {
+    const { id, action } = validate(z.strictObject({
+      id: z.uuid(), action: z.enum(['arrive', 'start', 'complete', 'cancel']),
+    }), params);
+    const pin = action === 'start' ? validate(z.strictObject({ pin: z.string().regex(/^\d{4}$/) }), body).pin : undefined;
+    return this.booking.act(actor, id, action, pin);
+  }
+}
+
+@Module({ controllers: [HealthController, BookingController], providers: [Database, AccountGuard, Booking] })
+class AppModule {}
+
+async function bootstrap() {
+  const deployment = process.env.VERCEL_ENV;
+  const environment = process.env.APP_ENV;
+  if ((deployment === 'production' && environment !== 'production') ||
+      (deployment === 'preview' && environment !== 'staging')) {
+    throw new Error('APP_ENV must match the Vercel deployment environment.');
+  }
+  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  app.getHttpAdapter().getInstance().disable('x-powered-by');
+  app.enableShutdownHooks();
+  const origins = process.env.CORS_ORIGIN?.split(',').map(origin => origin.trim()).filter(Boolean) ?? [];
+  app.enableCors({ origin: origins, allowedHeaders: ['Content-Type', 'Authorization'] });
+  await app.listen(process.env.PORT ?? 3000);
+}
+
+void bootstrap().catch(() => {
+  console.error('API startup failed. Check environment configuration.');
+  process.exitCode = 1;
+});

@@ -1,0 +1,28 @@
+import { readFile } from 'node:fs/promises';
+import pg from 'pg';
+
+const connectionString = process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
+if (!connectionString) throw new Error('Set MIGRATION_DATABASE_URL or DATABASE_URL.');
+
+const client = new pg.Client({ connectionString, connectionTimeoutMillis: 3000 });
+await client.connect();
+try {
+  await client.query('BEGIN');
+  await client.query('SELECT pg_advisory_xact_lock($1)', [821350417]);
+  await client.query('CREATE SCHEMA IF NOT EXISTS yamu');
+  await client.query('REVOKE ALL ON SCHEMA yamu FROM PUBLIC');
+  await client.query('CREATE TABLE IF NOT EXISTS yamu.migrations (name text PRIMARY KEY)');
+  const name = '001_booking';
+  const applied = await client.query('SELECT 1 FROM yamu.migrations WHERE name = $1', [name]);
+  if (applied.rowCount === 0) {
+    await client.query(await readFile(new URL('../db/001_booking.sql', import.meta.url), 'utf8'));
+    await client.query('INSERT INTO yamu.migrations (name) VALUES ($1)', [name]);
+  }
+  await client.query('COMMIT');
+  console.log('Booking migration is applied.');
+} catch (error) {
+  await client.query('ROLLBACK');
+  throw error;
+} finally {
+  await client.end();
+}

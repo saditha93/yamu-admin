@@ -1,0 +1,161 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import pg from 'pg';
+
+const database = process.env.TEST_DATABASE_URL;
+assert.ok(database && new URL(database).hostname === '127.0.0.1' && new URL(database).pathname === '/yamu_test',
+  'Set TEST_DATABASE_URL to a disposable yamu_test database on 127.0.0.1.');
+const db = new pg.Client({ connectionString: database });
+const ids = Object.fromEntries(['rider', 'rider2', 'driver', 'driver2', 'dispatcher'].map(role => [role, randomUUID()]));
+const { publicKey, privateKey } = await generateKeyPair('ES256');
+const jwk = { ...await exportJWK(publicKey), kid: 'test', alg: 'ES256' };
+const auth = createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] })));
+let api;
+let url;
+let tokens;
+let routeId;
+let trip;
+let winner;
+let pin;
+
+async function call(actor, path, body) {
+  const token = tokens[actor];
+  const response = await fetch(url + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(4000),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function makeQuote(actor) {
+  const result = await call(actor, '/v1/quotes', { routeId });
+  assert.equal(result.status, 201);
+  return result.body.id;
+}
+
+before(async () => {
+  await db.connect();
+  execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...process.env, DATABASE_URL: database, MIGRATION_DATABASE_URL: database } });
+  const tokenPort = await new Promise(resolve => auth.listen(0, '127.0.0.1', () => resolve(auth.address().port)));
+  const issuer = `http://127.0.0.1:${tokenPort}/auth/v1`;
+  tokens = {};
+  for (const [name, id] of Object.entries(ids)) {
+    const role = name.replace(/2$/, '');
+    await db.query('INSERT INTO yamu.accounts (id, display_name, role) VALUES ($1,$2,$3)', [id, name, role]);
+    const token = await new SignJWT({ aal: role === 'dispatcher' ? 'aal2' : 'aal1' })
+      .setIssuer(issuer).setAudience('authenticated').setSubject(id).setExpirationTime('10m')
+      .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
+    tokens[name] = token;
+  }
+  tokens.staffWithoutMfa = await new SignJWT({ aal: 'aal1' })
+    .setIssuer(issuer).setAudience('authenticated').setSubject(ids.dispatcher).setExpirationTime('10m')
+    .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
+  routeId = (await db.query(
+    "INSERT INTO yamu.service_routes (pickup,dropoff,fare_minor) VALUES ('Badulla Railway Station','Ella Railway Station',175000) RETURNING id",
+  )).rows[0].id;
+  const port = await new Promise(resolve => {
+    const socket = createServer();
+    socket.listen(0, '127.0.0.1', () => { const p = socket.address().port; socket.close(() => resolve(p)); });
+  });
+  url = `http://127.0.0.1:${port}`;
+  api = spawn(process.execPath, ['dist/main.js'], { env: {
+    ...process.env, PORT: String(port), DATABASE_URL: database, SUPABASE_URL: issuer.replace('/auth/v1', ''),
+    PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
+  }, stdio: ['ignore', 'inherit', 'inherit'] });
+  for (let i = 0; i < 40; i++) {
+    try { if ((await call(null, '/health/ready')).status === 200) return; } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('API failed readiness.');
+});
+
+after(async () => {
+  if (api && api.exitCode === null) {
+    const exited = new Promise(resolve => api.once('exit', resolve));
+    api.kill();
+    await exited;
+  }
+  auth.close();
+  await db.end();
+});
+
+test('checks health, identity, role and dispatcher MFA', async () => {
+  assert.equal((await call(null, '/health')).status, 200);
+  assert.equal((await call(null, '/v1/admin/trips')).status, 401);
+  assert.equal((await call('rider', '/v1/admin/trips')).status, 403);
+  assert.equal((await call('staffWithoutMfa', '/v1/admin/trips')).status, 403);
+  assert.equal((await call('dispatcher', '/v1/admin/trips')).status, 200);
+  const drivers = await call('dispatcher', '/v1/admin/drivers');
+  assert.deepEqual(drivers.body.map(driver => driver.displayName), ['driver','driver2']);
+});
+
+test('freezes fare, rejects expired quotes and deduplicates simultaneous booking retries', async () => {
+  const old = await makeQuote('rider2');
+  await db.query("UPDATE yamu.quotes SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [old]);
+  assert.equal((await call('rider2', '/v1/trips', { quoteId: old })).status, 409);
+  const quoteId = await makeQuote('rider');
+  await db.query('UPDATE yamu.service_routes SET fare_minor = 195000 WHERE id = $1', [routeId]);
+  assert.equal((await call('rider2', '/v1/trips', { quoteId })).status, 404);
+  const [a, b] = await Promise.all(Array.from({ length: 2 }, () => call('rider', '/v1/trips', { quoteId })));
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(a.body.id, b.body.id);
+  assert.equal(a.body.fareMinor, 175000);
+  assert.equal((await call('rider', '/v1/trips', { quoteId: await makeQuote('rider') })).status, 409);
+  trip = a.body.id;
+});
+
+test('awards one driver in a concurrent accept and keeps the pickup PIN private', async () => {
+  const offers = await Promise.all(['driver', 'driver2'].map(driver =>
+    call('dispatcher', `/v1/admin/trips/${trip}/offers`, { driverId: ids[driver] })));
+  assert.deepEqual(offers.map(item => item.status), [200, 200]);
+  const [a, b] = await Promise.all([
+    call('driver', `/v1/offers/${offers[0].body.id}/accept`, {}),
+    call('driver2', `/v1/offers/${offers[1].body.id}/accept`, {}),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  winner = a.status === 200 ? 'driver' : 'driver2';
+  assert.equal((await call(winner === 'driver' ? 'driver2' : 'driver', `/v1/trips/${trip}`)).status, 404);
+  assert.equal((await call(winner, `/v1/trips/${trip}/arrive`, {})).status, 200);
+  assert.equal((await call(winner, `/v1/trips/${trip}`)).body.pickupPin, undefined);
+  assert.equal((await call('dispatcher', `/v1/trips/${trip}`)).body.pickupPin, undefined);
+  const rider = await call('rider', '/v1/trips/active');
+  pin = rider.body.trip.pickupPin;
+  assert.match(pin, /^\d{4}$/);
+});
+
+test('validates PIN, persists attempts and records a single cash receipt on retries', async () => {
+  const wrong = pin === '0000' ? '1111' : '0000';
+  assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin: wrong })).status, 409);
+  assert.equal((await db.query('SELECT failed_pin_attempts FROM yamu.trips WHERE id = $1', [trip])).rows[0].failed_pin_attempts, 1);
+  assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin })).body.status, 'in_progress');
+  const attempts = await Promise.all(Array.from({ length: 2 }, () => call(winner, `/v1/trips/${trip}/complete`, {})));
+  assert.deepEqual(attempts.map(item => item.body.status), ['completed', 'completed']);
+  assert.equal((await db.query('SELECT * FROM yamu.cash_receipts WHERE trip_id = $1', [trip])).rowCount, 1);
+  const list = (await call('dispatcher', '/v1/admin/trips')).body;
+  assert.equal(list.find(item => item.id === trip).fareMinor, 175000);
+  assert.ok(list.find(item => item.id === trip).cashRecordedAt);
+});
+
+test('rejects expired offers and locks pickup after five incorrect PINs', async () => {
+  const quoteId = await makeQuote('rider');
+  const { body: newTrip } = await call('rider', '/v1/trips', { quoteId });
+  const first = await call('dispatcher', `/v1/admin/trips/${newTrip.id}/offers`, { driverId: ids[winner] });
+  await db.query("UPDATE yamu.offers SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [first.body.id]);
+  assert.equal((await call(winner, `/v1/offers/${first.body.id}/accept`, {})).status, 409);
+  const second = await call('dispatcher', `/v1/admin/trips/${newTrip.id}/offers`, { driverId: ids[winner] });
+  assert.equal((await call(winner, `/v1/offers/${second.body.id}/accept`, {})).status, 200);
+  assert.equal((await call(winner, `/v1/trips/${newTrip.id}/arrive`, {})).status, 200);
+  const correct = (await call('rider', `/v1/trips/${newTrip.id}`)).body.pickupPin;
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await call(winner, `/v1/trips/${newTrip.id}/start`, { pin: correct === '0000' ? '1111' : '0000' })).status, 409);
+  }
+  assert.equal((await call(winner, `/v1/trips/${newTrip.id}/start`, { pin: correct })).status, 409);
+  assert.equal((await call('rider', `/v1/trips/${newTrip.id}`)).body.pickupPin, undefined);
+  assert.equal((await call('dispatcher', `/v1/trips/${newTrip.id}/cancel`, {})).body.status, 'cancelled');
+});
