@@ -92,3 +92,9 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
   .trip-list button { align-items: start; flex-direction: column; }
   .brand span { display: none; }
 }
+
+.enrollment { display: grid; gap: .75rem; min-width: 0; color: var(--muted); }
+.enrollment img { width: min(100%, 224px); justify-self: center; padding: 12px; background: white; }
+.enrollment summary { cursor: pointer; color: var(--teal); font-weight: 650; }
+.enrollment code { display: block; overflow-wrap: anywhere; padding: .6rem; background: #ecf4ee; }
+.access-form { min-width: 0; }

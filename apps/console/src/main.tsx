@@ -37,29 +37,60 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
 }
 
 function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
-  const [factor, setFactor] = useState('');
+  const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string }>();
+  const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  async function prepareAuthenticator() {
+    const { data, error } = await auth.auth.mfa.listFactors();
+    if (error) throw new Error('Could not check your authenticator. Please sign in again.');
+    if (data.totp.length) {
+      setFactor({ id: data.totp[0].id });
+      return;
+    }
+    const name = 'Yamu Dispatch ' + environment;
+    // A reload can leave an unfinished setup with the same name.
+    const pending = data.all.find(item => item.factor_type === 'totp' &&
+      item.status === 'unverified' && item.friendly_name === name);
+    if (pending) {
+      const result = await auth.auth.mfa.unenroll({ factorId: pending.id });
+      if (result.error) throw new Error('Could not restart setup. Please sign in again.');
+    }
+    const enrollment = await auth.auth.mfa.enroll({ factorType: 'totp', friendlyName: name, issuer: name });
+    if (enrollment.error) throw new Error('Could not set up an authenticator. Contact your administrator.');
+    const { id, totp } = enrollment.data;
+    setFactor({ id, qr: totp.qr_code, secret: totp.secret });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const input = new FormData(event.currentTarget);
     setError('');
     setBusy(true);
     try {
-      if (factor) {
-        const { error } = await auth.auth.mfa.challengeAndVerify({ factorId: factor, code: String(input.get('code')) });
-        if (error) throw new Error('That verification code did not work. Try again.');
-        const user = await call<{ role: string }>(auth, 'me');
-        if (user.role !== 'dispatcher') throw new Error('This account does not have dispatch access.');
-        onReady();
-      } else {
-        const outcome = await auth.auth.signInWithPassword({ email: String(input.get('email')), password: String(input.get('password')) });
+      if (!factor) {
+        const outcome = await auth.auth.signInWithPassword({
+          email: String(input.get('email')).trim(), password: String(input.get('password')),
+        });
         if (outcome.error) throw new Error('Check your email and password, then try again.');
-        const { data } = await auth.auth.mfa.listFactors();
-        const enrolled = data?.totp.find(item => item.status === 'verified');
-        if (!enrolled) throw new Error('Ask your team lead to set up your authenticator.');
-        setFactor(enrolled.id);
+        await prepareAuthenticator();
+        return;
       }
+      if (!verified) {
+        const { error } = await auth.auth.mfa.challengeAndVerify({
+          factorId: factor.id, code: String(input.get('code')),
+        });
+        if (error) throw new Error('Verification failed. Enter the latest six-digit code and try again.');
+        setFactor({ id: factor.id });
+        setVerified(true);
+      }
+      const user = await call<{ role: string }>(auth, 'me').catch(() => {
+        throw new Error('Could not confirm dispatch access. Retry when the service is available.');
+      });
+      if (user.role !== 'dispatcher') throw new Error('This account does not have dispatch access.');
+      onReady();
     } catch (failure) {
       if (!factor) await auth.auth.signOut({ scope: 'local' });
       setError(failure instanceof Error ? failure.message : 'Could not sign in.');
@@ -73,15 +104,27 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
     <main className="access-layout">
       <section className="intro"><p>Uva Province</p><h1>Dispatch for Badulla and Ella</h1><p>See who’s waiting, assign a driver, and follow each trip from pickup to drop-off.</p></section>
       <form className="surface access-form" onSubmit={submit}>
-        <h2>{factor ? 'Verify your sign-in' : 'Staff sign-in'}</h2>
-        {factor ? <label>Authenticator code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required /></label> : <>
+        {verified ? <h2>Authenticator verified</h2> : factor ? <>
+          <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
+          {factor.qr && <div className="enrollment">
+            <p>In Google Authenticator, tap <strong>+</strong>, choose <strong>Scan a QR code</strong> and scan this image.</p>
+            <img src={factor.qr} alt="QR code for your Yamu Dispatch authenticator" />
+            <details><summary>Can’t scan? Use a setup key</summary>
+              <p>Choose a time-based key and enter this private key in your authenticator.</p>
+              <code>{factor.secret}</code>
+            </details>
+          </div>}
+          <label>Six-digit authenticator code
+            <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required />
+          </label>
+        </> : <>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
           <label>Password<input type="password" name="password" autoComplete="current-password" required /></label>
         </>}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? 'Checking…' : factor ? 'Verify' : 'Continue'}</button>
+        <button className="primary" disabled={busy}>{busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
         {factor && <button className="secondary" type="button" disabled={busy} onClick={async () => {
-          await auth.auth.signOut({ scope: 'local' }); setFactor(''); setError('');
+          await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerified(false); setError('');
         }}>Back to sign-in</button>}
       </form>
     </main>
