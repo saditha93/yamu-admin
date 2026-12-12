@@ -1,0 +1,12 @@
+/* yamu.taxi palette. Copy this file to each standalone app. */
+:root {
+  --brand-ink: #172B27;
+  --brand-teal: #123A34;
+  --brand-teal-light: #23584D;
+  --brand-amber: #FFC65A;
+  --brand-amber-hover: #FFB83D;
+  --brand-paper: #F8F5EB;
+  --brand-surface: #FFFFFF;
+  --brand-muted: #536761;
+  --brand-line: #DAE3D9;
+}

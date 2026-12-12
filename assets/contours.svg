@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 820" fill="none" stroke="#a7d59e" stroke-width="1.2">
+  <path id="line" d="M-185 306C-73 122 88 119 215 143s120-151 258-184c140-34 340 29 360 190 15 122-88 187-59 308 35 143-30 296-208 291-106-3-114-105-213-131-93-24-180 24-259-10C-24 555-57 495-185 530"/>
+  <use href="#line" transform="translate(0 18) scale(.99)" opacity=".89"/>
+  <use href="#line" transform="translate(0 36) scale(.98)" opacity=".8"/>
+  <use href="#line" transform="translate(0 54) scale(.97)" opacity=".78"/>
+  <use href="#line" transform="translate(0 72) scale(.96)" opacity=".76"/>
+  <use href="#line" transform="translate(0 90) scale(.95)" opacity=".74"/>
+  <use href="#line" transform="translate(0 108) scale(.94)" opacity=".72"/>
+  <use href="#line" transform="translate(0 126) scale(.93)" opacity=".70"/>
+  <use href="#line" transform="translate(0 144) scale(.92)" opacity=".68"/>
+  <use href="#line" transform="translate(0 162) scale(.91)" opacity=".64"/>
+  <use href="#line" transform="translate(0 180) scale(.90)" opacity=".6"/>
+  <use href="#line" transform="translate(0 198) scale(.89)" opacity=".55"/>
+  <use href="#line" transform="translate(0 216) scale(.88)" opacity=".5"/>
+  <use href="#line" transform="translate(0 234) scale(.87)" opacity=".45"/>
+  <use href="#line" transform="translate(0 252) scale(.86)" opacity=".4"/>
+</svg>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123a34">
+  <title>yamu.taxi Dispatch · Taxi prototype</title>
+  <link rel="icon" href="assets/yamu-logo.png?v=2" type="image/png">
+  <link rel="stylesheet" href="assets/brand.css">
+  <link rel="stylesheet" href="admin.css?v=6">
+  <link rel="stylesheet" href="auth.css?v=6">
+  <script src="demo.js?v=8" defer></script>
+  <script src="auth.js?v=6" defer></script>
+  <script src="app.js?v=7" defer></script>
+</head>
+<body>
+  <main class="dispatch-auth" id="dispatch-auth" hidden>
+    <div class="dispatch-auth-intro">
+      <div class="brand" id="auth-brand" aria-label="yamu.taxi Dispatch"></div>
+      <div>
+        <p class="kicker">yamu.taxi · Uva Province</p>
+        <h1>Ride operations</h1>
+        <p>Manage bookings, review driver documents, and follow rides from request to receipt.</p>
+      </div>
+      <p class="dispatch-auth-caption">Operations prototype</p>
+    </div>
+    <div class="dispatch-auth-panel" id="dispatch-auth-panel"></div>
+  </main>
+  <div class="admin-layout" hidden>
+    <aside class="sidebar">
+      <div class="brand" id="brand" aria-label="yamu.taxi Dispatch"></div>
+      <div class="sidebar-region" id="sidebar-region"></div>
+      <nav id="navigation" aria-label="Dispatch navigation"></nav>
+      <div class="sidebar-footer">
+        <p>yamu.taxi pilot</p>
+        <small>03 / Operations prototype</small>
+      </div>
+    </aside>
+    <div class="admin-frame">
+      <header class="topbar">
+        <div class="crumb"><span>Operations</span><span>/</span><strong id="crumb-page">Overview</strong></div>
+        <div class="topbar-end"><span class="demo-chip"><i></i> Demo workspace</span><button class="btn" type="button" data-act="sign-out">Sign out</button></div>
+      </header>
+      <main id="workspace"></main>
+    </div>
+  </div>
+  <dialog id="detail" aria-labelledby="dialog-title">
+    <div id="detail-content"></div>
+  </dialog>
+</body>
+</html>
