@@ -140,7 +140,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
 function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
   const [connectionError, setConnectionError] = useState('');
-  const [actionMessage, setActionMessage] = useState('');
+  const [feedback, setFeedback] = useState<{ tripId: string; message: string; expiresAt?: number }>();
   const [selectedId, setSelectedId] = useState('');
   const [driverId, setDriverId] = useState('');
   const [filter, setFilter] = useState<'all' | 'waiting'>('all');
@@ -174,17 +174,24 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const selected = selectedId ? shown.find(trip => trip.id === selectedId) : shown[0];
   const drivers = (data?.drivers ?? []).filter(driver => driver.available);
 
+  useEffect(() => {
+    if (!feedback?.expiresAt) return;
+    const timer = setTimeout(() => setFeedback(undefined), Math.max(0, feedback.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
   async function sendOffer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected || !driverId || sending) return;
     setSending(true);
-    setActionMessage('');
+    setFeedback(undefined);
     try {
       const sent = await call<{ expiresAt: string }>(auth, 'admin/trips/' + selected.id + '/offers', { driverId });
-      setActionMessage('Offer sent. It expires at ' + time.format(new Date(sent.expiresAt)) + '.');
+      setFeedback({ tripId: selected.id, expiresAt: Date.parse(sent.expiresAt),
+        message: 'Offer sent. It expires at ' + time.format(new Date(sent.expiresAt)) + '.' });
       setRefresh(value => value + 1);
     } catch (failure) {
-      setActionMessage(failure instanceof Error ? failure.message : 'Could not send the offer.');
+      setFeedback({ tripId: selected.id, message: failure instanceof Error ? failure.message : 'Could not send the offer.' });
     } finally { setSending(false); }
   }
 
@@ -198,11 +205,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
-            <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); setActionMessage(''); setDriverId(''); }}>All rides</button>
-            <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); setActionMessage(''); setDriverId(''); }}>Waiting</button>
+            <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); setFeedback(undefined); setDriverId(''); }}>All rides</button>
+            <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); setFeedback(undefined); setDriverId(''); }}>Waiting</button>
           </div></div>
           {shown.length ? <ul className="trip-list">{shown.map(trip => <li key={trip.id}>
-            <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setActionMessage(''); setDriverId(''); }}>
+            <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
               <div><strong>{trip.pickup} → {trip.dropoff}</strong><span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
@@ -226,7 +233,8 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
               </select></label>
               <button className="primary" disabled={!driverId || sending || !!connectionError}>{sending ? 'Sending…' : 'Send offer'}</button>
             </form>}
-            {actionMessage && <p className="feedback" role="status">{actionMessage}</p>}
+            {selected.status === 'requested' && feedback?.tripId === selected.id &&
+              <p className="feedback" role="status">{feedback.message}</p>}
           </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
         </section>
       </div>
