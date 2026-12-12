@@ -150,6 +150,15 @@ export class Booking {
     return { trip: result.rows[0] ? this.snapshot(result.rows[0], actor) : null };
   }
 
+  async receipts(actor: Actor) {
+    const owner = actor.role === 'rider' ? 't.rider_id' : 't.driver_id';
+    if (actor.role === 'dispatcher') throw new ForbiddenException('Use the dispatch queue.');
+    const result = await this.db.pool.query<Trip>(tripSelect +
+      ` WHERE ${owner} = $1 AND t.status = 'completed' AND c.recorded_at IS NOT NULL
+        ORDER BY c.recorded_at DESC, t.id DESC LIMIT 20`, [actor.id]);
+    return result.rows.map(trip => this.snapshot(trip, actor));
+  }
+
   async drivers(actor: Actor) {
     this.requireRole(actor, 'dispatcher');
     return (await this.db.pool.query(

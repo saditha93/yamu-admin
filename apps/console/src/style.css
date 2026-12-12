@@ -97,3 +97,6 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .enrollment summary { cursor: pointer; color: var(--teal); font-weight: 650; }
 .enrollment code { display: block; overflow-wrap: anywhere; padding: .6rem; background: #ecf4ee; }
 .access-form { min-width: 0; }
+
+.receipt { display: grid; gap: .3rem; padding: 1rem; border-radius: .8rem; background: #e7f4ed; color: #164b37; }
+.receipt span, .receipt time { font-size: .9rem; }

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { id: string; pickup: string; dropoff: string; fareMinor: number; status: TripStatus; updatedAt: string; version: number };
+type Trip = { id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -15,6 +15,9 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const environment = import.meta.env.VITE_APP_ENV ?? 'local';
 const currency = new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', maximumFractionDigits: 2 });
+const receiptTime = new Intl.DateTimeFormat('en-LK', {
+  timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short',
+});
 const time = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', hour: 'numeric', minute: '2-digit' });
 
 function Brand() {
@@ -210,6 +213,12 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {selected.status === 'completed' && (selected.cashRecordedAt ?
+              <section className="receipt">
+                <strong>Cash received</strong>
+                <time dateTime={selected.cashRecordedAt}>{receiptTime.format(new Date(selected.cashRecordedAt))}</time>
+                <span>Receipt #{selected.id.slice(0, 12).toUpperCase()}</span>
+              </section> : <p className="error">No cash receipt recorded.</p>)}
             {selected.status === 'requested' && <form onSubmit={sendOffer}>
               <label>Eligible driver<select value={driverId} onChange={event => setDriverId(event.target.value)} required disabled={sending || !!connectionError}>
                 <option value="">{drivers.length ? 'Choose a driver' : 'No drivers available'}</option>

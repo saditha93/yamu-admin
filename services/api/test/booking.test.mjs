@@ -142,6 +142,20 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   assert.ok(list.find(item => item.id === trip).cashRecordedAt);
 });
 
+test('shows the same cash receipt only to the ride participants', async () => {
+  const rider = await call('rider', '/v1/receipts');
+  const driver = await call(winner, '/v1/receipts');
+  assert.equal(rider.status, 200);
+  assert.deepEqual(driver.body, rider.body);
+  assert.equal(rider.body.length, 1);
+  assert.equal(rider.body[0].id, trip);
+  assert.equal(rider.body[0].fareMinor, 175000);
+  assert.ok(rider.body[0].cashRecordedAt);
+  assert.deepEqual((await call('rider2', '/v1/receipts')).body, []);
+  assert.deepEqual((await call(winner === 'driver' ? 'driver2' : 'driver', '/v1/receipts')).body, []);
+  assert.equal((await call('dispatcher', '/v1/receipts')).status, 403);
+});
+
 test('rejects expired offers and locks pickup after five incorrect PINs', async () => {
   const quoteId = await makeQuote('rider');
   const { body: newTrip } = await call('rider', '/v1/trips', { quoteId });

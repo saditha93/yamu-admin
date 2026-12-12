@@ -48,6 +48,10 @@ class BookingController {
     return this.booking.book(actor, validate(z.strictObject({ quoteId: z.uuid() }), body).quoteId);
   }
 
+  @Get('receipts')
+  @Header('Cache-Control', 'private, no-store')
+  receipts(@Req() { actor }: ActorRequest) { return this.booking.receipts(actor); }
+
   @Get('trips/active')
   @Header('Cache-Control', 'no-store')
   active(@Req() { actor }: ActorRequest) { return this.booking.activeTrip(actor); }
