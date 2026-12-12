@@ -8,8 +8,17 @@ export class Database implements OnModuleDestroy {
   constructor() {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error('DATABASE_URL is required.');
+    const ca = process.env.DATABASE_CA_CERT;
+    const url = new URL(connectionString);
+    // pg replaces the entire TLS configuration when sslmode is in the URL.
+    if (ca) {
+      for (const key of ['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey']) {
+        url.searchParams.delete(key);
+      }
+    }
     this.pool = new Pool({
-      connectionString,
+      connectionString: ca ? url.href : connectionString,
+      ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
       max: 4,
       connectionTimeoutMillis: 3000,
       statement_timeout: 5000,
@@ -41,7 +50,9 @@ export class Database implements OnModuleDestroy {
   async ready() {
     try {
       await this.pool.query('SELECT 1 FROM yamu.trips LIMIT 1');
-    } catch {
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : 'unknown';
+      console.error('Booking database readiness failed', code);
       throw new ServiceUnavailableException('Booking database is unavailable.');
     }
     return { status: 'ready' };
