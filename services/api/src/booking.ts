@@ -1,3 +1,4 @@
+import { price, type Pins, type Point, type Tariff } from './pricing.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PoolClient } from 'pg';
@@ -9,11 +10,12 @@ type Action = 'arrive' | 'start' | 'complete' | 'cancel';
 type Trip = {
   id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
+  map_details: Pins | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
   updated_at: Date; cash_recorded_at: Date | null;
 };
 type Offer = { id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
-const tripSelect = `SELECT t.*, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at,
+const tripSelect = `SELECT t.*, q.map_details, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
@@ -46,6 +48,7 @@ export class Booking {
   private snapshot(trip: Trip, actor: Actor) {
     return {
       id: trip.id,
+      ...(trip.map_details ? { mapDetails: trip.map_details } : {}),
       pickup: trip.pickup,
       dropoff: trip.dropoff,
       fareMinor: trip.fare_minor,
@@ -101,8 +104,45 @@ export class Booking {
   async routes(actor: Actor) {
     this.requireRole(actor, 'rider');
     return (await this.db.pool.query(
-      'SELECT id, pickup, dropoff FROM yamu.service_routes WHERE enabled ORDER BY pickup, dropoff LIMIT 100',
+      `SELECT id,pickup,dropoff,CASE WHEN map_enabled THEN json_build_object(
+         'latitude',pickup_lat,'longitude',pickup_lon) END AS center,radius_km AS "radiusKm"
+       FROM yamu.service_routes WHERE enabled ORDER BY pickup,dropoff LIMIT 100`,
     )).rows;
+  }
+
+  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean }) {
+    this.requireRole(actor, 'dispatcher');
+    if (settings) {
+      const result = await this.db.pool.query(
+        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5
+         WHERE id=$1 AND enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL`,
+        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm]);
+      if (!result.rowCount) throw new ConflictException('Configure the service area center first.');
+    }
+    return (await this.db.pool.query(
+      `SELECT id,pickup,dropoff,map_enabled AS enabled,base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm"
+       FROM yamu.service_routes WHERE enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL
+       ORDER BY pickup,dropoff LIMIT 100`)).rows;
+  }
+
+  async mapQuote(actor: Actor, input: Pins & { routeId: string }) {
+    this.requireRole(actor, 'rider');
+    return this.db.transaction(async client => {
+      const routes = await client.query(
+        `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
+          km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
+          WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
+      const area = routes.rows[0];
+      if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
+      const breakdown = price(area, input, area);
+      const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
+      const details = { pickup:input.pickup, dropoff:input.dropoff, ...breakdown };
+      const result = await client.query(
+        `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,pickup,dropoff,expires_at AS "expiresAt"`,
+        [actor.id,input.routeId,label(input.pickup),label(input.dropoff),breakdown.fareMinor,details]);
+      return { ...result.rows[0], ...breakdown, currency:'LKR' };
+    });
   }
 
   async quote(actor: Actor, routeId: string) {
@@ -130,7 +170,7 @@ export class Booking {
         const inserted = await client.query<{ id: string }>(
           `INSERT INTO yamu.trips (quote_id,rider_id)
            SELECT q.id,q.rider_id FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
-           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled RETURNING id`, [quoteId],
+           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId],
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
@@ -211,11 +251,14 @@ export class Booking {
     // Lock one fresh presence row. Concurrent bookings skip a driver already being offered a ride.
     const candidate = await client.query<{ driver_id: string }>(
       `WITH candidates AS (
-        SELECT p.driver_id, power(sin(radians(p.latitude - r.pickup_lat)/2),2)
-          + cos(radians(p.latitude))*cos(radians(r.pickup_lat))
-          * power(sin(radians(p.longitude - r.pickup_lon)/2),2) AS distance_key
+        SELECT p.driver_id, power(sin(radians(p.latitude - pos.lat)/2),2)
+          + cos(radians(p.latitude))*cos(radians(pos.lat))
+          * power(sin(radians(p.longitude - pos.lon)/2),2) AS distance_key
         FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_id
         JOIN yamu.service_routes r ON r.id = q.route_id
+        CROSS JOIN LATERAL (SELECT
+          COALESCE((q.map_details #>> '{pickup,latitude}')::float8,r.pickup_lat) AS lat,
+          COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
         CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id
         WHERE t.id = $1 AND r.auto_offer AND r.enabled AND a.enabled AND a.role = 'driver'
           AND p.captured_at > now() - interval '30 seconds'

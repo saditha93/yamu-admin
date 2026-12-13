@@ -27,3 +27,9 @@ Apply 003_nearby before using these endpoints. Grant the runtime role SELECT, IN
 Drivers choose Find nearby rides to share a foreground position with dispatch. Matching uses only the last 30 seconds of positions and a 5 km straight-line radius. Each new booking attempts one offer, skipping unavailable drivers and drivers with outstanding offers. The driver must still accept. If nobody qualifies or the offer expires, dispatch can send an offer manually. No automated retries or road travel time estimates are included.
 
 Stopping availability or accepting a ride removes the presence row. Stale rows are excluded from matching. Configure a retention job before production to remove abandoned positions after app termination. In-trip sharing requires a separate opt-in.
+
+## Map booking pilot
+
+Apply 004_map_quotes. Permit the runtime role to read the new columns, insert map_details on quotes, and update only map_enabled, base_lkr, km_lkr and radius_km in addition to its existing grants. Map booking starts disabled. Dispatchers can opt in for a configured pickup in Map bookings and fares. The route pickup is the service center. Both pins must be within the configured radius. The 15 km, LKR 200 base and LKR 92/km defaults are for staging evaluation.
+
+POST /v1/map-quotes accepts routeId, pickup and dropoff, each point comprising latitude and longitude. The server calculates great-circle distance rounded to metres, then rounds the final distance charge to the nearest minor unit. The 100 m minimum applies to rounded distance. There is no road routing or traffic estimate. Rates are stored with each quote. Disabling map bookings blocks new bookings of outstanding map quotes and leaves accepted rides intact. Preset routes retain their original fares. Map quotes and receipts contain coordinates and should be handled as personal information.

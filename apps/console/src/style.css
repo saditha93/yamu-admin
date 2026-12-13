@@ -104,3 +104,8 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .matching { margin-bottom: 18px; padding: 16px; }
 .matching summary { font-weight: 700; cursor: pointer; }
 .matching > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.map-rate { display:grid; gap:12px; align-items:end; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); padding:18px 0; }
+.map-rate strong { grid-column:1/-1; }
+.map-rate label { font-size:14px; font-weight:600; }
+.map-rate input[type=number] { display:block; width:100%; padding:10px; margin-top:5px; border:1px solid #9bac9e; border-radius:8px; font:inherit; }
+.map-rate input[type=checkbox] { width:18px; height:18px; vertical-align:middle; }

@@ -37,6 +37,26 @@ class BookingController {
   @Get('routes')
   routes(@Req() { actor }: ActorRequest) { return this.booking.routes(actor); }
 
+  @Post('map-quotes')
+  @Header('Cache-Control', 'no-store')
+  mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    const point = z.strictObject({ latitude:z.number().min(-90).max(90), longitude:z.number().min(-180).max(180) });
+    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), pickup:point, dropoff:point }),body));
+  }
+
+  @Get('admin/map-settings')
+  @Header('Cache-Control', 'no-store')
+  mapSettings(@Req() { actor }: ActorRequest) { return this.booking.mapSettings(actor); }
+
+  @Post('admin/map-settings')
+  @HttpCode(200)
+  saveMapSettings(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.mapSettings(actor, validate(z.strictObject({
+      routeId:z.uuid(), enabled:z.boolean(), baseLkr:z.int().min(0).max(10000),
+      kmLkr:z.int().min(1).max(10000), radiusKm:z.int().min(1).max(100),
+    }),body));
+  }
+
   @Post('quotes')
   quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     return this.booking.quote(actor, validate(z.strictObject({ routeId: z.uuid() }), body).routeId);

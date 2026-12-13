@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -139,6 +139,43 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
 
 type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: boolean; enabled: boolean };
 
+type MapRate = { id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
+
+function MapRates({ auth }: { auth: SupabaseClient }) {
+  const [rates, setRates] = useState<MapRate[]>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  async function load(change?: object) {
+    setBusy(true);
+    setMessage('');
+    try {
+      setRates(await call<MapRate[]>(auth, 'admin/map-settings', change));
+      if (change) setMessage('Saved. New quotes use these settings.');
+    } catch { setMessage('Unable to confirm map settings. Refresh before editing.'); setRates(undefined); }
+    finally { setBusy(false); }
+  }
+  return <details className="surface matching" onToggle={e=>{if(e.currentTarget.open && !busy) void load();}}>
+    <summary>Map bookings and fares</summary>
+    <p>Both pins must be inside the radius around the pickup. The cash fare uses straight-line distance. Preset fares stay unchanged.</p>
+    {message && <p role="status">{message}</p>}
+    {!rates && <button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh settings</button>}
+    {rates?.length === 0 && <p>Configure pickup coordinates to add a service area.</p>}
+    {rates?.map(rate=><form className="map-rate" key={JSON.stringify(rate)} onSubmit={event=>{
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      void load({ routeId:rate.id, enabled:fields.has('enabled'), baseLkr:Number(fields.get('base')),
+        kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')) });
+    }}>
+      <strong>{rate.pickup} → {rate.dropoff}</strong>
+      <label><input type="checkbox" name="enabled" defaultChecked={rate.enabled} /> Allow map bookings</label>
+      <label>Radius (km)<input type="number" required min="1" max="100" name="radius" defaultValue={rate.radiusKm}/></label>
+      <label>Base (LKR)<input type="number" required min="0" max="10000" name="base" defaultValue={rate.baseLkr}/></label>
+      <label>Per km (LKR)<input type="number" required min="1" max="10000" name="km" defaultValue={rate.kmLkr}/></label>
+      <button disabled={busy} className="primary">Save map fares</button>
+    </form>)}
+  </details>;
+}
+
 function Matching({ auth }: { auth: SupabaseClient }) {
   const [routes, setRoutes] = useState<MatchingRoute[]>([]);
   const [error, setError] = useState('');
@@ -234,6 +271,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
       <Matching auth={auth} />
+      <MapRates auth={auth} />
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
@@ -252,6 +290,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km straight-line · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?
               <section className="receipt">
                 <strong>Cash received</strong>

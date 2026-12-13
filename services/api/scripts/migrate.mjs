@@ -12,7 +12,7 @@ try {
   await client.query('CREATE SCHEMA IF NOT EXISTS yamu');
   await client.query('REVOKE ALL ON SCHEMA yamu FROM PUBLIC');
   await client.query('CREATE TABLE IF NOT EXISTS yamu.migrations (name text PRIMARY KEY)');
-  for (const name of ['001_booking', '002_trip_location', '003_nearby']) {
+  for (const name of ['001_booking', '002_trip_location', '003_nearby', '004_map_quotes']) {
     const applied = await client.query('SELECT 1 FROM yamu.migrations WHERE name = $1', [name]);
     if (!applied.rowCount) {
       await client.query(await readFile(new URL('../db/' + name + '.sql', import.meta.url), 'utf8'));
