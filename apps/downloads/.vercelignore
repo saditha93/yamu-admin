@@ -1,0 +1,4 @@
+.env*
+seed.mjs
+*.test.mjs
+node_modules
