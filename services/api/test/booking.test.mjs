@@ -292,3 +292,41 @@ test('map pricing checks area, role, distance, frozen rates and selected pickup 
   await call('dispatcher',settings,{...tariff,enabled:false});
   assert.equal((await call('rider','/v1/trips',{quoteId:pending.body.id})).status,409);
 });
+
+test('late drivers race for one waiting ride, then an expired offer goes to a different driver', async () => {
+  const report = driver => call(driver, '/v1/drivers/me/presence',
+    { point: { latitude: 7, longitude: 81, capturedAt: Date.now() } });
+  const matching = enabled => call('dispatcher', '/v1/admin/matching', { routeId, enabled });
+  const book = async () => (await call('rider', '/v1/trips', { quoteId: await makeQuote('rider') })).body.id;
+  const cancel = id => call('rider', '/v1/trips/' + id + '/cancel', {});
+  const offers = async id => (await db.query('SELECT driver_id FROM yamu.offers WHERE trip_id=$1', [id])).rows;
+  await matching(true);
+  const id = await book();
+  assert.deepEqual(await offers(id), []);
+  const responses = await Promise.all(['driver', 'driver2'].map(report));
+  assert.deepEqual(responses.map(r => r.body.online), [true, true]);
+  const first = await offers(id);
+  assert.equal(first.length, 1);
+  const original = first[0].driver_id === ids.driver ? 'driver' : 'driver2';
+  const other = original === 'driver' ? 'driver2' : 'driver';
+  await report(other);
+  assert.equal((await offers(id)).length, 1);
+  await db.query("UPDATE yamu.offers SET expires_at=now()-interval '1 second' WHERE trip_id=$1", [id]);
+  await report(original);
+  assert.equal((await offers(id)).length, 1);
+  await matching(false);
+  await report(other);
+  assert.equal((await offers(id)).length, 1);
+  await matching(true);
+  await report(other);
+  assert.deepEqual(new Set((await offers(id)).map(o => o.driver_id)), new Set([ids.driver, ids.driver2]));
+  await cancel(id);
+  await matching(false);
+  const old = await book();
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '6 minutes' WHERE id=$1", [old]);
+  await matching(true);
+  await report(other);
+  assert.deepEqual(await offers(old), []);
+  await cancel(old);
+  for (const driver of ['driver', 'driver2']) await call(driver, '/v1/drivers/me/presence', { point: null });
+});

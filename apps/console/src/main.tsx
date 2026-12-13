@@ -193,7 +193,7 @@ function Matching({ auth }: { auth: SupabaseClient }) {
     if (event.currentTarget.open && !busy) void load();
   }}>
     <summary>Automatic driver offers</summary>
-    <p>For new rides, offer to the closest available driver within 5 km. Drivers must accept. Manual dispatch remains available.</p>
+    <p>Offer rides to available drivers within 5 km. For the first 5 minutes, fresh location updates can trigger another offer if none is pending. Drivers have 45 seconds to accept. You can still dispatch manually.</p>
     <button className="secondary" disabled={busy} onClick={() => void load()}>Refresh settings</button>
     {error && <p role="alert">{error}</p>}
     {routes.map(route => <div key={route.id}>
@@ -231,8 +231,16 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       }
       if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
     }
+    function refreshOnReturn() {
+      if (document.visibilityState === 'visible') setRefresh(value => value + 1);
+    }
+    document.addEventListener('visibilitychange', refreshOnReturn);
     void poll();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [auth, refresh]);
 
   const trips = data?.trips ?? [];

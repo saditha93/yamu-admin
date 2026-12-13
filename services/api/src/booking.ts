@@ -15,6 +15,22 @@ type Trip = {
   updated_at: Date; cash_recorded_at: Date | null;
 };
 type Offer = { id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
+// Haversine distance key for both booking-time and presence-triggered matching.
+const distanceKey = `power(sin(radians(p.latitude - pos.lat)/2),2)
+  + cos(radians(p.latitude))*cos(radians(pos.lat))
+  * power(sin(radians(p.longitude - pos.lon)/2),2)`;
+const nearbyLimit = 'power(sin(5.0/(2*6371)),2)';
+const matchingTables = `FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_id
+  JOIN yamu.service_routes r ON r.id = q.route_id
+  CROSS JOIN LATERAL (SELECT
+    COALESCE((q.map_details #>> '{pickup,latitude}')::float8,r.pickup_lat) AS lat,
+    COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
+  CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id`;
+const eligiblePair = `t.status='requested' AND r.auto_offer AND r.enabled
+  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver'
+  AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
+    WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
+
 const tripSelect = `SELECT t.*, q.map_details, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
@@ -243,32 +259,41 @@ export class Booking {
            longitude = EXCLUDED.longitude, captured_at = EXCLUDED.captured_at
          WHERE last.captured_at <= EXCLUDED.captured_at`,
         [actor.id, point.latitude, point.longitude, new Date(point.capturedAt)]);
+      if (result.rowCount) await this.retryWaitingRide(client, actor.id);
       return { online: !!result.rowCount };
     });
+  }
+
+  private async retryWaitingRide(client: PoolClient, driverId: string) {
+    // One waiting ride per fresh update. Skip locks held by dispatch, cancellation or another driver.
+    const waiting = await client.query<{ id: string }>(
+      `SELECT t.id ${matchingTables}
+       WHERE p.driver_id=$1 AND ${eligiblePair}
+         AND t.updated_at > clock_timestamp() - interval '5 minutes'
+         AND ${distanceKey} <= ${nearbyLimit}
+         AND NOT EXISTS (SELECT 1 FROM yamu.offers o WHERE o.trip_id=t.id AND o.expires_at > now())
+         AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
+           WHERE o.driver_id=$1 AND open.status='requested' AND o.expires_at > now())
+       ORDER BY t.updated_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`, [driverId]);
+    if (waiting.rows[0]) await this.autoOffer(client, waiting.rows[0].id);
   }
 
   private async autoOffer(client: PoolClient, id: string) {
     // Lock one fresh presence row. Concurrent bookings skip a driver already being offered a ride.
     const candidate = await client.query<{ driver_id: string }>(
       `WITH candidates AS (
-        SELECT p.driver_id, power(sin(radians(p.latitude - pos.lat)/2),2)
-          + cos(radians(p.latitude))*cos(radians(pos.lat))
-          * power(sin(radians(p.longitude - pos.lon)/2),2) AS distance_key
-        FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_id
-        JOIN yamu.service_routes r ON r.id = q.route_id
-        CROSS JOIN LATERAL (SELECT
-          COALESCE((q.map_details #>> '{pickup,latitude}')::float8,r.pickup_lat) AS lat,
-          COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
-        CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id
-        WHERE t.id = $1 AND r.auto_offer AND r.enabled AND a.enabled AND a.role = 'driver'
-          AND p.captured_at > now() - interval '30 seconds'
+        SELECT p.driver_id, ${distanceKey} AS distance_key
+        ${matchingTables}
+        WHERE t.id = $1 AND ${eligiblePair}
+          AND NOT EXISTS (SELECT 1 FROM yamu.offers live WHERE live.trip_id=t.id AND live.expires_at > now())
+          AND p.captured_at > clock_timestamp() - interval '30 seconds'
           AND NOT EXISTS (SELECT 1 FROM yamu.trips busy WHERE busy.driver_id = p.driver_id
             AND busy.status IN ('assigned','arrived','in_progress'))
           AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
             WHERE o.driver_id=p.driver_id AND open.status='requested' AND o.expires_at > now())
         ORDER BY distance_key,p.driver_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED
       )
-      SELECT driver_id FROM candidates WHERE distance_key <= power(sin(5.0/(2*6371)),2)`, [id]);
+      SELECT driver_id FROM candidates WHERE distance_key <= ${nearbyLimit}`, [id]);
     if (!candidate.rowCount) return;
     // A fresh statement sees offers committed while the candidate scan was running.
     await client.query(

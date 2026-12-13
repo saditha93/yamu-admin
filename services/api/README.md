@@ -10,7 +10,7 @@ The `/health` endpoint checks the running HTTP process. `/health/ready` checks t
 
 Run `TEST_DATABASE_URL=postgresql://user@127.0.0.1:5432/yamu_test npm test` against a fresh disposable PostgreSQL database. The tests use a loopback JWKS server and generated signing keys. Tests cover role access, dispatcher MFA, expired quotes and offers, booking retries, concurrent offer acceptance, pickup PIN privacy and lockout, cancellation, and repeat completion.
 
-For Vercel set Root Directory to `services/api`. Add `APP_ENV`, the pooler database URL, Supabase project URL, PIN secret and the matching Admin CORS origin per environment. Run migrations separately from Vercel builds. The first implementation uses a manually approved pool of drivers. Driver presence before assignment, automatic dispatch, push and Realtime subscriptions are separate milestones.
+For Vercel set Root Directory to `services/api`. Add `APP_ENV`, the pooler database URL, Supabase project URL, PIN secret and the matching Admin CORS origin per environment. Run migrations separately from Vercel builds. The first implementation uses a manually approved pool of drivers. Drivers can opt into nearby dispatch. Push and Realtime subscriptions are separate milestones.
 
 ## Foreground driver location
 
@@ -18,13 +18,13 @@ Apply migration 002 before deploying the API. Grant the runtime role SELECT, INS
 
 During an assigned, arrived or in-progress ride the assigned driver can opt in to POST /v1/trips/:id/location with latitude, longitude and capturedAt in epoch milliseconds. Only the rider receives driverLocation through trip reads. The app polls approximately every five seconds while open. Opening Google Maps sends the selected point to Google and displays a snapshot. Return to Rider to refresh.
 
-Only the latest fix is stored. Stopping updates leaves the last fix readable for up to 30 seconds from capture. Completion and cancellation delete it. A ride left open retains the last fix in storage until closed. No background tracking or pre-assignment matching is included.
+Only the latest fix is stored. Stopping updates leaves the last fix readable for up to 30 seconds from capture. Completion and cancellation delete it. A ride left open retains the last fix in storage until closed. Background tracking is excluded.
 
 ## Nearby dispatch pilot
 
 Apply 003_nearby before using these endpoints. Grant the runtime role SELECT, INSERT, UPDATE and DELETE on yamu.driver_presence and UPDATE(auto_offer) on yamu.service_routes. Set verified pickup_lat and pickup_lon on each supported route. Dispatchers with MFA can then enable or pause automatic offers per route in Admin. All routes start with automatic offers off.
 
-Drivers choose Find nearby rides to share a foreground position with dispatch. Matching uses only the last 30 seconds of positions and a 5 km straight-line radius. Each new booking attempts one offer, skipping unavailable drivers and drivers with outstanding offers. The driver must still accept. If nobody qualifies or the offer expires, dispatch can send an offer manually. No automated retries or road travel time estimates are included.
+Drivers choose Find nearby rides to share a foreground position with dispatch. Matching uses only the last 30 seconds of positions and a 5 km straight-line radius. Each new booking attempts one offer, skipping unavailable drivers and drivers with outstanding offers. The driver must still accept. For the first five minutes of a waiting ride, an eligible driver's fresh presence update can trigger a retry when no live offer exists. The API locks the oldest qualifying nearby request, checks the nearest eligible driver again and skips everyone already offered that trip. Each offer lasts 45 seconds. The same route switch controls initial offers and retries. Pausing leaves existing offers valid until expiry. Retries require foreground updates and use no scheduled jobs. Dispatch can still offer manually after the retry window closes.
 
 Stopping availability or accepting a ride removes the presence row. Stale rows are excluded from matching. Configure a retention job before production to remove abandoned positions after app termination. In-trip sharing requires a separate opt-in.
 
