@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { VerificationController } from './verification.js';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   BadRequestException, Body, Controller, Get, Header, HttpCode, Module, Param,
   Post, Req, UseGuards,
@@ -150,7 +152,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, BookingController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, BookingController, VerificationController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
@@ -160,7 +162,8 @@ async function bootstrap() {
       (deployment === 'preview' && environment !== 'staging')) {
     throw new Error('APP_ENV must match the Vercel deployment environment.');
   }
-  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  app.useBodyParser('json', {limit:'3mb'});
   app.getHttpAdapter().getInstance().disable('x-powered-by');
   app.enableShutdownHooks();
   const origins = process.env.CORS_ORIGIN?.split(',').map(origin => origin.trim()).filter(Boolean) ?? [];

@@ -1,3 +1,4 @@
+import { eligible } from './verification.js';
 import { price, type Pins, type Point, type Tariff } from './pricing.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -27,7 +28,7 @@ const matchingTables = `FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_i
     COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
   CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id`;
 const eligiblePair = `t.status='requested' AND r.auto_offer AND r.enabled
-  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver'
+  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')}
   AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
     WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
 
@@ -253,7 +254,7 @@ export class Booking {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [actor.id]);
       const result = await client.query(
         `INSERT INTO yamu.driver_presence AS last (driver_id,latitude,longitude,captured_at)
-         SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM yamu.trips
+         SELECT $1,$2,$3,$4 WHERE ${eligible('$1')} AND NOT EXISTS (SELECT 1 FROM yamu.trips
            WHERE driver_id = $1 AND status IN ('assigned','arrived','in_progress'))
          ON CONFLICT (driver_id) DO UPDATE SET latitude = EXCLUDED.latitude,
            longitude = EXCLUDED.longitude, captured_at = EXCLUDED.captured_at
@@ -310,7 +311,7 @@ export class Booking {
       `SELECT a.id, a.display_name AS "displayName",
           NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id
             AND t.status IN ('assigned','arrived','in_progress')) AS available
-        FROM yamu.accounts a WHERE a.role = 'driver' AND a.enabled ORDER BY a.display_name LIMIT 100`,
+        FROM yamu.accounts a WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
     )).rows;
   }
 
@@ -320,11 +321,19 @@ export class Booking {
     return result.rows.map(trip => this.snapshot(trip, actor));
   }
 
+  private async requireVerified(client: PoolClient, id: string) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
+    const result = await client.query(`SELECT 1 FROM yamu.accounts a WHERE a.id=$1 AND a.enabled
+      AND a.role='driver' AND ${eligible('a.id')}`,[id]);
+    if (!result.rowCount) throw new ConflictException('Driver and vehicle approval required.');
+  }
+
   async offer(actor: Actor, tripId: string, driverId: string) {
     this.requireRole(actor, 'dispatcher');
     return this.db.transaction(async client => {
       const trip = await this.get(tripId, client, true);
       if (trip.status !== 'requested') throw new ConflictException('This ride is no longer waiting.');
+      await this.requireVerified(client, driverId);
       const existing = await client.query<Offer>(
         `SELECT * FROM yamu.offers WHERE trip_id = $1 AND driver_id = $2
          AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [tripId, driverId],
@@ -351,7 +360,7 @@ export class Booking {
       `SELECT o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",
               q.pickup,q.dropoff,q.fare_minor AS "fareMinor", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
-       WHERE o.driver_id = $1 AND o.expires_at > clock_timestamp() AND t.status = 'requested'
+       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND o.expires_at > clock_timestamp() AND t.status = 'requested'
        ORDER BY o.expires_at LIMIT 20`, [actor.id],
     )).rows;
   }
@@ -366,12 +375,12 @@ export class Booking {
         const trip = await this.get(offer.trip_id, client, true);
         if (offer.accepted_at && trip.driver_id === actor.id && trip.status !== 'cancelled') return this.snapshot(trip, actor);
         if (trip.status !== 'requested') throw new ConflictException('This ride has already been taken or closed.');
+        await this.requireVerified(client, actor.id);
         const accepted = await client.query(
           `UPDATE yamu.offers SET accepted_at = clock_timestamp() WHERE id = $1
            AND accepted_at IS NULL AND expires_at > clock_timestamp() RETURNING id`, [offerId],
         );
         if (!accepted.rowCount) throw new ConflictException('This offer has expired.');
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [actor.id]);
         await client.query('DELETE FROM yamu.driver_presence WHERE driver_id = $1', [actor.id]);
         await this.setStatus(client, trip, actor, 'assigned', actor.id);
         return this.snapshot(await this.get(trip.id, client), actor);

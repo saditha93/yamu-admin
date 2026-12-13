@@ -52,6 +52,10 @@ before(async () => {
       .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
     tokens[name] = token;
   }
+  for (const id of [ids.driver,ids.driver2]) {
+    await db.query(`INSERT INTO yamu.driver_checks(driver_id,full_name,plate,vehicle,colour,licence_until,insurance_until,licence,registration,insurance,status)
+      VALUES ($1,'Test driver',$2,'Car','Blue',current_date+90,current_date+90,'test','test','test','approved')`,[id,id.slice(0,8)]);
+  }
   tokens.staffWithoutMfa = await new SignJWT({ aal: 'aal1' })
     .setIssuer(issuer).setAudience('authenticated').setSubject(ids.dispatcher).setExpirationTime('10m')
     .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
@@ -368,4 +372,65 @@ test('rider cancellation after assignment clears GPS and frees both parties for 
   assert.notEqual(next, path);
   assert.equal((await call('rider', next + '/cancel', {})).body.status, 'cancelled');
   await call('dispatcher', '/v1/admin/matching', { routeId, enabled: false });
+});
+
+test('private driver review gates dispatch, invalidates old decisions and withdraws offers on suspension', async () => {
+  const sharp = (await import('sharp')).default;
+  const photo = (await sharp(randomBytes(640 * 480 * 3), {raw:{width:640,height:480,channels:3}}).jpeg().toBuffer()).toString('base64');
+  const form = { fullName:'Sample Driver', vehicle:'Test Car', plate:'abc-1234', colour:'Red',
+    licenceUntil:'2099-01-01', insuranceUntil:'2099-02-02', licence:photo, registration:photo, insurance:photo };
+  const mine = '/v1/drivers/me/verification';
+  const queue = '/v1/admin/verifications';
+  const status = async () => (await call('driver',mine)).body;
+  const review = (revision,action,reason='',checked=[]) => call('dispatcher',queue,{revision,action,reason,checked});
+  const all = ['licence','registration','insurance'];
+  await db.query('DELETE FROM yamu.driver_checks');
+  assert.equal((await status()).status,'missing');
+  for (const actor of ['driver','rider','staffWithoutMfa']) assert.equal((await call(actor,queue)).status,403);
+  assert.equal((await call('rider',mine,form)).status,403);
+  assert.equal((await call('driver',mine,{...form,insurance:'/9j/AAAA'})).status,400);
+  assert.equal((await call('driver',mine,{...form,licenceUntil:'2001-01-01'})).status,409);
+  const pending = await call('driver',mine,form);
+  assert.equal(pending.status,200);
+  assert.equal(pending.body.plate,'ABC1234');
+  assert.equal((await call('driver',mine,form)).status,409);
+  const revision = pending.body.revision;
+  const list = (await call('dispatcher',queue)).body;
+  assert.equal(list[0].revision,revision);
+  assert.equal(list[0].licence,undefined);
+  const doc = queue+'/'+revision+'/licence';
+  for (const actor of ['driver','driver2','staffWithoutMfa']) assert.equal((await call(actor,doc)).status,403);
+  assert.ok((await call('dispatcher',doc)).body.photo.startsWith('/9j/'));
+  const point = {latitude:7,longitude:81,capturedAt:Date.now()};
+  const presence = '/v1/drivers/me/presence';
+  assert.equal((await call('driver',presence,{point})).body.online,false);
+  const ride = await call('rider','/v1/trips',{quoteId:await makeQuote('rider')});
+  const offer = () => call('dispatcher','/v1/admin/trips/'+ride.body.id+'/offers',{driverId:ids.driver});
+  assert.equal((await offer()).status,409);
+  assert.equal((await review(revision,'approved','',Array(3).fill('licence'))).status,400);
+  assert.equal((await review(revision,'rejected')).status,400);
+  assert.equal((await review(revision,'rejected','Unreadable plate')).status,200);
+  assert.equal((await status()).reason,'Unreadable plate');
+  assert.equal((await call('dispatcher',doc)).status,404);
+  const next = (await call('driver',mine,form)).body;
+  assert.equal((await review(revision,'approved','',all)).status,409);
+  const concurrent = await Promise.all([1,2].map(()=>review(next.revision,'approved','',all)));
+  assert.deepEqual(concurrent.map(item=>item.status).sort(),[200,409]);
+  const duplicate = await call('driver2',mine,form);
+  assert.equal((await review(duplicate.body.revision,'approved','',all)).status,409);
+  assert.equal((await call('driver',presence,{point})).body.online,true);
+  const sent = await offer();
+  assert.equal(sent.status,200);
+  assert.equal((await review((await status()).revision,'suspended','Check insurance')).status,200);
+  assert.equal((await call('driver',mine,form)).status,409);
+  assert.deepEqual((await call('dispatcher','/v1/admin/drivers')).body,[]);
+  assert.equal((await review((await status()).revision,'pending','Review again')).status,200);
+  assert.equal((await review((await status()).revision,'approved','',all)).status,200);
+  assert.equal((await call('driver','/v1/offers/'+sent.body.id+'/accept',{})).status,409);
+  await db.query('UPDATE yamu.driver_checks SET insurance_until=current_date-1 WHERE driver_id=$1',[ids.driver]);
+  assert.equal((await status()).status,'expired');
+  assert.equal((await offer()).status,409);
+  assert.equal((await call('driver',mine,form)).body.status,'pending');
+  const log = await db.query('SELECT actor_id FROM yamu.driver_check_events WHERE driver_id=$1 AND action=$2',[ids.driver,'approved']);
+  assert.deepEqual(log.rows.map(row=>row.actor_id),[ids.dispatcher,ids.dispatcher]);
 });

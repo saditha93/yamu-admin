@@ -1,13 +1,14 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 
-const reads = new Set(['me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
+const documentPath = /^admin\/verifications\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/(licence|registration|insurance)$/;
+const reads = new Set(['admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
 const offer = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/offers$/i;
 
 export default {
   async fetch(request) {
     const path = new URL(request.url).searchParams.get('path');
-    const allowed = request.method === 'GET' ? reads.has(path)
-      : request.method === 'POST' && (offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
+    const allowed = request.method === 'GET' ? reads.has(path) || documentPath.test(path)
+      : request.method === 'POST' && (path === 'admin/verifications' || offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
     if (process.env.VERCEL_TARGET_ENV !== 'staging' || !allowed) {
       return new Response(null, { status: 404 });
     }

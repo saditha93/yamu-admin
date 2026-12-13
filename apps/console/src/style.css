@@ -109,3 +109,12 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .map-rate label { font-size:14px; font-weight:600; }
 .map-rate input[type=number] { display:block; width:100%; padding:10px; margin-top:5px; border:1px solid #9bac9e; border-radius:8px; font:inherit; }
 .map-rate input[type=checkbox] { width:18px; height:18px; vertical-align:middle; }
+
+.reviews { display:grid; grid-template-columns:minmax(220px, 30%) 1fr; gap:1.25rem; margin-top:1rem; overflow-wrap:anywhere; }
+.reviews .trip-list { max-height:26rem; overflow:auto; }
+.reviews article { min-width:0; }
+.reviews article img { display:block; max-width:100%; margin:.9rem auto; }
+.reviews article label { display:block; margin-block:1rem; }
+.reviews input[type=checkbox] { width:20px; height:20px; min-height:0; vertical-align:middle; margin-right:8px; }
+.review-actions { display:flex; gap:.5rem; flex-wrap:wrap; }
+@media (max-width:760px) { .reviews { grid-template-columns:1fr; } .reviews .trip-list { max-height:12rem; } }
