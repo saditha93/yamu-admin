@@ -330,3 +330,42 @@ test('late drivers race for one waiting ride, then an expired offer goes to a di
   await cancel(old);
   for (const driver of ['driver', 'driver2']) await call(driver, '/v1/drivers/me/presence', { point: null });
 });
+
+test('rider cancellation after assignment clears GPS and frees both parties for another booking', async () => {
+  const presence = '/v1/drivers/me/presence';
+  const point = () => ({ latitude: 7, longitude: 81, capturedAt: Date.now() });
+  await db.query('UPDATE yamu.service_routes SET pickup_lat=7, pickup_lon=81 WHERE id=$1', [routeId]);
+  await call('dispatcher', '/v1/admin/matching', { routeId, enabled: true });
+  const assign = async () => {
+    assert.equal((await call('driver', presence, { point: point() })).body.online, true);
+    const ride = await call('rider', '/v1/trips', { quoteId: await makeQuote('rider') });
+    assert.equal(ride.status, 200);
+    const offers = (await call('driver', '/v1/drivers/me/offers')).body;
+    const offer = offers.find(item => item.tripId === ride.body.id);
+    assert.ok(offer);
+    assert.equal((await call('driver', '/v1/offers/' + offer.id + '/accept', {})).body.status, 'assigned');
+    return '/v1/trips/' + ride.body.id;
+  };
+  const path = await assign();
+  assert.equal((await call('driver', path + '/location', point())).body.updated, true);
+  assert.equal((await call('rider', path)).body.driverLocation.latitude, 7);
+  const cancel = () => call('rider', path + '/cancel', {});
+  const [first, retry] = await Promise.all([cancel(), cancel()]);
+  assert.equal(first.body.status, 'cancelled');
+  assert.equal(first.body.version, retry.body.version);
+  assert.equal((await call('driver', path + '/arrive', {})).status, 409);
+  assert.equal((await call('driver', path + '/location', point())).status, 409);
+  for (const actor of ['rider', 'driver', 'dispatcher']) {
+    const result = (await call(actor, path)).body;
+    assert.equal(result.status, 'cancelled');
+    assert.equal(result.driverLocation, undefined);
+    assert.equal(result.cashRecordedAt, null);
+  }
+  for (const actor of ['rider', 'driver']) {
+    assert.equal((await call(actor, '/v1/trips/active')).body.trip, null);
+  }
+  const next = await assign();
+  assert.notEqual(next, path);
+  assert.equal((await call('rider', next + '/cancel', {})).body.status, 'cancelled');
+  await call('dispatcher', '/v1/admin/matching', { routeId, enabled: false });
+});
