@@ -12,6 +12,7 @@ type Trip = {
   id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
   map_details: Pins | null;
+  pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
   updated_at: Date; cash_recorded_at: Date | null;
 };
@@ -73,6 +74,8 @@ export class Booking {
       status: trip.status,
       version: trip.version,
       ...(trip.position && actor.id === trip.rider_id ? { driverLocation: trip.position } : {}),
+      ...(trip.pickup_identity && (actor.id === trip.rider_id || actor.role === 'dispatcher')
+        ? { pickupIdentity: trip.pickup_identity } : {}),
       driverAssigned: trip.driver_id !== null,
       updatedAt: trip.updated_at,
       cashRecordedAt: trip.cash_recorded_at,
@@ -92,6 +95,12 @@ export class Booking {
   private async setStatus(client: PoolClient, trip: Trip, actor: Actor, status: Status, driver = trip.driver_id) {
     const result = await client.query<{ version: number }>(
       `UPDATE yamu.trips SET status = $2, driver_id = $3, version = version + 1,
+       pickup_identity = CASE
+         WHEN $2 = 'assigned' THEN (
+           SELECT jsonb_build_object('name',split_part(full_name,' ',1),'plate',plate,'colour',colour,'vehicle',vehicle)
+           FROM yamu.driver_checks WHERE driver_id=$3)
+         WHEN $2 IN ('completed','cancelled') THEN NULL
+         ELSE pickup_identity END,
        updated_at = clock_timestamp() WHERE id = $1 RETURNING version`, [trip.id, status, driver],
     );
     if (status === 'completed' || status === 'cancelled') {

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -300,6 +300,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {selected.pickupIdentity && <dl className="route">
+              <div><dt>Driver at assignment</dt><dd>{selected.pickupIdentity.name}</dd></div>
+              <div><dt>Vehicle</dt><dd>{selected.pickupIdentity.colour} {selected.pickupIdentity.vehicle}</dd></div>
+              <div><dt>Registration plate</dt><dd><strong>{selected.pickupIdentity.plate}</strong></dd></div>
+            </dl>}
             {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km straight-line · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?
               <section className="receipt">

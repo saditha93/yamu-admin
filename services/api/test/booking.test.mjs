@@ -124,11 +124,17 @@ test('awards one driver in a concurrent accept and keeps the pickup PIN private'
   ]);
   assert.deepEqual([a.status, b.status].sort(), [200, 409]);
   winner = a.status === 200 ? 'driver' : 'driver2';
+  const expected = { name: 'Test', plate: ids[winner].slice(0,8), vehicle: 'Car', colour: 'Blue' };
+  assert.deepEqual((await call('rider','/v1/trips/active')).body.trip.pickupIdentity, expected);
+  assert.equal((await call(winner,'/v1/trips/'+trip)).body.pickupIdentity, undefined);
+  await db.query("UPDATE yamu.driver_checks SET vehicle='Changed' WHERE driver_id=$1",[ids[winner]]);
+  assert.deepEqual((await call('dispatcher','/v1/admin/trips')).body.find(t=>t.id===trip).pickupIdentity, expected);
   assert.equal((await call(winner === 'driver' ? 'driver2' : 'driver', `/v1/trips/${trip}`)).status, 404);
   assert.equal((await call(winner, `/v1/trips/${trip}/arrive`, {})).status, 200);
   assert.equal((await call(winner, `/v1/trips/${trip}`)).body.pickupPin, undefined);
   assert.equal((await call('dispatcher', `/v1/trips/${trip}`)).body.pickupPin, undefined);
   const rider = await call('rider', '/v1/trips/active');
+  assert.deepEqual(rider.body.trip.pickupIdentity, expected);
   pin = rider.body.trip.pickupPin;
   assert.match(pin, /^\d{4}$/);
 });
@@ -159,6 +165,7 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   assert.equal((await db.query('SELECT failed_pin_attempts FROM yamu.trips WHERE id = $1', [trip])).rows[0].failed_pin_attempts, 1);
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin })).body.status, 'in_progress');
   const attempts = await Promise.all(Array.from({ length: 2 }, () => call(winner, `/v1/trips/${trip}/complete`, {})));
+  assert.equal((await call('rider','/v1/trips/'+trip)).body.pickupIdentity,undefined);
   assert.deepEqual(attempts.map(item => item.body.status), ['completed', 'completed']);
   assert.equal((await db.query('SELECT * FROM yamu.cash_receipts WHERE trip_id = $1', [trip])).rowCount, 1);
   assert.equal((await db.query('SELECT * FROM yamu.trip_locations WHERE trip_id = $1', [trip])).rowCount, 0);
@@ -361,6 +368,7 @@ test('rider cancellation after assignment clears GPS and frees both parties for 
   assert.equal((await call('driver', path + '/location', point())).status, 409);
   for (const actor of ['rider', 'driver', 'dispatcher']) {
     const result = (await call(actor, path)).body;
+    assert.equal(result.pickupIdentity, undefined);
     assert.equal(result.status, 'cancelled');
     assert.equal(result.driverLocation, undefined);
     assert.equal(result.cashRecordedAt, null);
