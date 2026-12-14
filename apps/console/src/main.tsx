@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -251,6 +251,10 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const selected = selectedId ? shown.find(trip => trip.id === selectedId) : shown[0];
   const drivers = (data?.drivers ?? []).filter(driver => driver.available);
 
+  const candidates = drivers.filter(driver => !selected?.declinedDrivers?.some(d => d.id === driver.id));
+  const declined = selected?.declinedDrivers ?? [];
+  const canSend = candidates.some(driver => driver.id === driverId);
+
   useEffect(() => {
     if (!feedback?.expiresAt) return;
     const timer = setTimeout(() => setFeedback(undefined), Math.max(0, feedback.expiresAt - Date.now()));
@@ -259,7 +263,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
 
   async function sendOffer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !driverId || sending) return;
+    if (!selected || !canSend || sending) return;
     setSending(true);
     setFeedback(undefined);
     try {
@@ -300,6 +304,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
+            {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
+            {selected.searchUntil && <p>Searching until {time.format(new Date(selected.searchUntil))}</p>}
             {selected.pickupIdentity && <dl className="route">
               <div><dt>Driver at assignment</dt><dd>{selected.pickupIdentity.name}</dd></div>
               <div><dt>Vehicle</dt><dd>{selected.pickupIdentity.colour} {selected.pickupIdentity.vehicle}</dd></div>
@@ -313,13 +320,13 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
                 <span>Receipt #{selected.id.slice(0, 12).toUpperCase()}</span>
               </section> : <p className="error">No cash receipt recorded.</p>)}
             {selected.status === 'requested' && <form onSubmit={sendOffer}>
-              <label>Eligible driver<select value={driverId} onChange={event => setDriverId(event.target.value)} required disabled={sending || !!connectionError}>
-                <option value="">{drivers.length ? 'Choose a driver' : 'No drivers available'}</option>
-                {drivers.map(driver => <option key={driver.id} value={driver.id}>{driver.displayName}</option>)}
+              <label>Eligible driver<select value={canSend ? driverId : ''} onChange={event => setDriverId(event.target.value)} required disabled={sending || !!connectionError}>
+                <option value="">{candidates.length ? 'Choose a driver' : 'No drivers available'}</option>
+                {candidates.map(driver => <option key={driver.id} value={driver.id}>{driver.displayName}</option>)}
               </select></label>
-              <button className="primary" disabled={!driverId || sending || !!connectionError}>{sending ? 'Sending…' : 'Send offer'}</button>
+              <button className="primary" disabled={!canSend || sending || !!connectionError}>{sending ? 'Sending…' : 'Send offer'}</button>
             </form>}
-            {selected.status === 'requested' && feedback?.tripId === selected.id &&
+            {selected.status === 'requested' && !declined.some(d => d.id === driverId) && feedback?.tripId === selected.id &&
               <p className="feedback" role="status">{feedback.message}</p>}
           </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
         </section>

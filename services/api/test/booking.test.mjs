@@ -382,6 +382,67 @@ test('rider cancellation after assignment clears GPS and frees both parties for 
   await call('dispatcher', '/v1/admin/matching', { routeId, enabled: false });
 });
 
+test('decline hands off once, blocks reassignment to the same driver and preserves the cancellation reason', async () => {
+  await call('dispatcher','/v1/admin/matching',{routeId,enabled:true});
+  for (const driver of ['driver','driver2']) {
+    await call(driver,'/v1/drivers/me/presence',{point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+  }
+  const ride = (await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body;
+  assert.ok(Date.parse(ride.searchUntil) > Date.parse(ride.serverTime));
+  const path = '/v1/trips/'+ride.id;
+  const offers = async who => (await call(who,'/v1/drivers/me/offers')).body;
+  const first = (await offers('driver')).length ? 'driver' : 'driver2';
+  const other = first === 'driver' ? 'driver2' : 'driver';
+  const [offer] = await offers(first);
+  assert.ok(Date.parse(offer.expiresAt) - Date.parse(offer.serverTime) <= 45000);
+  const respond = (who,action) => call(who,'/v1/offers/'+offer.id+'/'+action,{});
+  assert.equal((await respond(other,'decline')).status,404);
+  assert.equal((await respond('rider','decline')).status,403);
+  assert.deepEqual((await Promise.all([1,2].map(()=>respond(first,'decline')))).map(r=>r.status),[200,200]);
+  assert.equal((await respond(first,'accept')).status,409);
+  assert.equal((await call('dispatcher','/v1/admin/trips/'+ride.id+'/offers',{driverId:ids[first]})).status,409);
+  assert.deepEqual(await offers(first),[]);
+  const queued = (await call('dispatcher','/v1/admin/trips')).body.find(t=>t.id===ride.id);
+  assert.deepEqual(queued.declinedDrivers,[{id:ids[first], name:first}]);
+  assert.equal((await call('rider',path)).body.declinedDrivers,undefined);
+  const next = await offers(other);
+  assert.equal(next.length,1);
+  assert.equal(next[0].tripId,ride.id);
+  const race = await Promise.all(['accept','decline'].map(action=>call(other,'/v1/offers/'+next[0].id+'/'+action,{})));
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  assert.equal((await call('rider',path+'/cancel',{reason:'No driver available'})).status,400);
+  assert.equal((await call('rider',path+'/cancel',{reason:'Wrong pickup'})).body.cancellationReason,'Wrong pickup');
+  assert.equal((await call('rider',path+'/cancel',{reason:'Other'})).body.cancellationReason,'Wrong pickup');
+  assert.equal((await call('dispatcher',path)).body.cancellationReason,'Wrong pickup');
+  await call('dispatcher','/v1/admin/matching',{routeId,enabled:false});
+  for (const driver of ['driver','driver2']) await call(driver,'/v1/drivers/me/presence',{point:null});
+});
+
+test('search timeout caps the last offer, rejects late acceptance and releases rider once', async () => {
+  const book = async () => (await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body;
+  const ride = await book();
+  const path = '/v1/trips/'+ride.id;
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '290 seconds' WHERE id=$1",[ride.id]);
+  const send = () => call('dispatcher','/v1/admin/trips/'+ride.id+'/offers',{driverId:ids.driver});
+  const offer = (await send()).body;
+  assert.ok(Date.parse(offer.expiresAt) < Date.now()+11000);
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '301 seconds' WHERE id=$1",[ride.id]);
+  assert.equal((await call('driver','/v1/offers/'+offer.id+'/accept',{})).status,409);
+  assert.deepEqual((await call('driver','/v1/drivers/me/offers')).body,[]);
+  const reads = await Promise.all(['dispatcher','rider'].map(role=>call(role,path)));
+  for (const read of reads) {
+    assert.equal(read.body.status,'cancelled');
+    assert.equal(read.body.cancellationReason,'No driver available');
+  }
+  assert.equal((await send()).status,409);
+  const events = await db.query("SELECT actor_id FROM yamu.trip_events WHERE trip_id=$1 AND status='cancelled'",[ride.id]);
+  assert.deepEqual(events.rows,[{actor_id:null}]);
+  assert.equal((await call('rider','/v1/trips/active')).body.trip,null);
+  const again = await book();
+  assert.equal(again.status,'requested');
+  await call('rider','/v1/trips/'+again.id+'/cancel',{});
+});
+
 test('private driver review gates dispatch, invalidates old decisions and withdraws offers on suspension', async () => {
   const sharp = (await import('sharp')).default;
   const photo = (await sharp(randomBytes(640 * 480 * 3), {raw:{width:640,height:480,channels:3}}).jpeg().toBuffer()).toString('base64');

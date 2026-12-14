@@ -122,6 +122,12 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   offers(@Req() { actor }: ActorRequest) { return this.booking.offers(actor); }
 
+  @Post('offers/:id/decline')
+  @HttpCode(200)
+  decline(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    return this.booking.decline(actor, validate(z.uuid(), id));
+  }
+
   @Post('offers/:id/accept')
   @HttpCode(200)
   accept(@Req() { actor }: ActorRequest, @Param('id') id: string) {
@@ -148,7 +154,10 @@ class BookingController {
       id: z.uuid(), action: z.enum(['arrive', 'start', 'complete', 'cancel']),
     }), params);
     const pin = action === 'start' ? validate(z.strictObject({ pin: z.string().regex(/^\d{4}$/) }), body).pin : undefined;
-    return this.booking.act(actor, id, action, pin);
+    const reason = action === 'cancel' ? validate(z.strictObject({
+      reason: z.enum(['Plans changed', 'Wait too long', 'Wrong pickup', 'Vehicle mismatch', 'Other']).optional(),
+    }), body ?? {}).reason : undefined;
+    return this.booking.act(actor, id, action, pin, reason);
   }
 }
 

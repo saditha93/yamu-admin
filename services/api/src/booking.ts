@@ -10,13 +10,14 @@ type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed'
 type Action = 'arrive' | 'start' | 'complete' | 'cancel';
 type Trip = {
   id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
+  cancellation_reason: string | null;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
   map_details: Pins | null;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
   updated_at: Date; cash_recorded_at: Date | null;
 };
-type Offer = { id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
+type Offer = { declined_at: Date | null; id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
 // Haversine distance key for both booking-time and presence-triggered matching.
 const distanceKey = `power(sin(radians(p.latitude - pos.lat)/2),2)
   + cos(radians(p.latitude))*cos(radians(pos.lat))
@@ -28,7 +29,7 @@ const matchingTables = `FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_i
     COALESCE((q.map_details #>> '{pickup,latitude}')::float8,r.pickup_lat) AS lat,
     COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
   CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id`;
-const eligiblePair = `t.status='requested' AND r.auto_offer AND r.enabled
+const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() - interval '5 minutes' AND r.auto_offer AND r.enabled
   AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')}
   AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
     WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
@@ -66,6 +67,8 @@ export class Booking {
   private snapshot(trip: Trip, actor: Actor) {
     return {
       id: trip.id,
+      ...(trip.status === 'requested' ? { searchUntil: new Date(trip.updated_at.getTime() + 300000), serverTime: new Date() } : {}),
+      ...(trip.cancellation_reason && actor.role !== 'driver' ? { cancellationReason: trip.cancellation_reason } : {}),
       ...(trip.map_details ? { mapDetails: trip.map_details } : {}),
       pickup: trip.pickup,
       dropoff: trip.dropoff,
@@ -182,8 +185,23 @@ export class Booking {
     return { ...result.rows[0], currency: 'LKR' };
   }
 
+  // Materialize timeouts during ordinary polling and before rebooking, even after a disconnect.
+  private async expireSearches(riderId?: string, tripId?: string) {
+    await this.db.pool.query(`
+      WITH expired AS (
+        UPDATE yamu.trips SET status='cancelled', cancellation_reason='No driver available',
+          version=version+1, updated_at=clock_timestamp()
+        WHERE status='requested' AND updated_at <= now() - interval '5 minutes'
+          AND ($1::uuid IS NULL OR rider_id=$1) AND ($2::uuid IS NULL OR id=$2)
+        RETURNING id,version
+      )
+      INSERT INTO yamu.trip_events(trip_id,version,actor_id,status)
+        SELECT id,version,NULL,'cancelled' FROM expired`, [riderId,tripId]);
+  }
+
   async book(actor: Actor, quoteId: string) {
     this.requireRole(actor, 'rider');
+    await this.expireSearches(actor.id);
     try {
       return await this.db.transaction(async client => {
         const quote = await client.query(
@@ -210,6 +228,8 @@ export class Booking {
   }
 
   async readTrip(actor: Actor, id: string) {
+    if (actor.role === 'rider') await this.expireSearches(actor.id, id);
+    if (actor.role === 'dispatcher') await this.expireSearches(undefined, id);
     return this.db.transaction(async client => {
       const trip = await this.get(id, client);
       if (actor.role !== 'dispatcher' && actor.id !== trip.rider_id && actor.id !== trip.driver_id) {
@@ -220,6 +240,7 @@ export class Booking {
   }
 
   async activeTrip(actor: Actor) {
+    if (actor.role === 'rider') await this.expireSearches(actor.id);
     if (actor.role === 'dispatcher') throw new ForbiddenException();
     const result = await this.db.pool.query<Trip>(tripSelect +
       ` WHERE t.status IN ('requested','assigned','arrived','in_progress')
@@ -279,11 +300,10 @@ export class Booking {
     const waiting = await client.query<{ id: string }>(
       `SELECT t.id ${matchingTables}
        WHERE p.driver_id=$1 AND ${eligiblePair}
-         AND t.updated_at > clock_timestamp() - interval '5 minutes'
          AND ${distanceKey} <= ${nearbyLimit}
-         AND NOT EXISTS (SELECT 1 FROM yamu.offers o WHERE o.trip_id=t.id AND o.expires_at > now())
+         AND NOT EXISTS (SELECT 1 FROM yamu.offers o WHERE o.trip_id=t.id AND o.expires_at > clock_timestamp())
          AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
-           WHERE o.driver_id=$1 AND open.status='requested' AND o.expires_at > now())
+           WHERE o.driver_id=$1 AND open.status='requested' AND o.expires_at > clock_timestamp())
        ORDER BY t.updated_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`, [driverId]);
     if (waiting.rows[0]) await this.autoOffer(client, waiting.rows[0].id);
   }
@@ -295,20 +315,22 @@ export class Booking {
         SELECT p.driver_id, ${distanceKey} AS distance_key
         ${matchingTables}
         WHERE t.id = $1 AND ${eligiblePair}
-          AND NOT EXISTS (SELECT 1 FROM yamu.offers live WHERE live.trip_id=t.id AND live.expires_at > now())
+          AND NOT EXISTS (SELECT 1 FROM yamu.offers live WHERE live.trip_id=t.id AND live.expires_at > clock_timestamp())
           AND p.captured_at > clock_timestamp() - interval '30 seconds'
           AND NOT EXISTS (SELECT 1 FROM yamu.trips busy WHERE busy.driver_id = p.driver_id
             AND busy.status IN ('assigned','arrived','in_progress'))
           AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
-            WHERE o.driver_id=p.driver_id AND open.status='requested' AND o.expires_at > now())
+            WHERE o.driver_id=p.driver_id AND open.status='requested' AND o.expires_at > clock_timestamp())
         ORDER BY distance_key,p.driver_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED
       )
       SELECT driver_id FROM candidates WHERE distance_key <= ${nearbyLimit}`, [id]);
     if (!candidate.rowCount) return;
     // A fresh statement sees offers committed while the candidate scan was running.
     await client.query(
-      `INSERT INTO yamu.offers(trip_id,driver_id)
-       SELECT $1,$2 WHERE NOT EXISTS (
+      `INSERT INTO yamu.offers(trip_id,driver_id,expires_at)
+       SELECT $1,$2,least(clock_timestamp()+interval '45 seconds',waiting.updated_at+interval '5 minutes')
+       FROM yamu.trips waiting WHERE waiting.id=$1 AND waiting.status='requested'
+       AND waiting.updated_at > clock_timestamp()-interval '5 minutes' AND NOT EXISTS (
          SELECT 1 FROM yamu.offers o JOIN yamu.trips t ON t.id=o.trip_id
          WHERE o.driver_id=$2 AND t.status='requested' AND o.expires_at > clock_timestamp()
        )`, [id, candidate.rows[0].driver_id]);
@@ -326,8 +348,18 @@ export class Booking {
 
   async dispatchQueue(actor: Actor) {
     this.requireRole(actor, 'dispatcher');
+    await this.expireSearches();
     const result = await this.db.pool.query<Trip>(tripSelect + ' ORDER BY t.updated_at DESC,t.id DESC LIMIT 50');
-    return result.rows.map(trip => this.snapshot(trip, actor));
+    const waiting = result.rows.filter(t => t.status === 'requested').map(t => t.id);
+    const declined = waiting.length ? (await this.db.pool.query<{trip_id:string; id:string; name:string}>(
+      `SELECT o.trip_id, a.id, a.display_name AS name FROM yamu.offers o
+       JOIN yamu.accounts a ON a.id=o.driver_id WHERE o.trip_id=ANY($1::uuid[]) AND o.declined_at IS NOT NULL
+       ORDER BY o.declined_at`, [waiting])).rows : [];
+    return result.rows.map(trip => ({
+      ...this.snapshot(trip, actor),
+      ...(trip.status === 'requested' ? { declinedDrivers: declined.filter(d => d.trip_id === trip.id)
+        .map(({id,name}) => ({id,name})) } : {}),
+    }));
   }
 
   private async requireVerified(client: PoolClient, id: string) {
@@ -349,8 +381,12 @@ export class Booking {
       );
       if (existing.rows[0]) return this.offerView(existing.rows[0]);
       const result = await client.query<Offer>(
-        `INSERT INTO yamu.offers (trip_id,driver_id)
-         SELECT $1,a.id FROM yamu.accounts a WHERE a.id = $2 AND a.role = 'driver' AND a.enabled
+        `INSERT INTO yamu.offers (trip_id,driver_id,expires_at)
+         SELECT $1,a.id,least(clock_timestamp()+interval '45 seconds',waiting.updated_at+interval '5 minutes')
+         FROM yamu.accounts a JOIN yamu.trips waiting ON waiting.id=$1
+         WHERE waiting.updated_at > clock_timestamp()-interval '5 minutes'
+         AND NOT EXISTS (SELECT FROM yamu.offers WHERE trip_id=$1 AND driver_id=$2 AND declined_at IS NOT NULL)
+         AND a.id = $2 AND a.role = 'driver' AND a.enabled
          AND NOT EXISTS (SELECT 1 FROM yamu.trips WHERE driver_id = a.id
            AND status IN ('assigned','arrived','in_progress')) RETURNING *`, [tripId, driverId],
       );
@@ -366,12 +402,33 @@ export class Booking {
   async offers(actor: Actor) {
     this.requireRole(actor, 'driver');
     return (await this.db.pool.query(
-      `SELECT o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",
+      `SELECT o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",clock_timestamp() AS "serverTime",
               q.pickup,q.dropoff,q.fare_minor AS "fareMinor", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
        WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND o.expires_at > clock_timestamp() AND t.status = 'requested'
+         AND t.updated_at > clock_timestamp()-interval '5 minutes'
        ORDER BY o.expires_at LIMIT 20`, [actor.id],
     )).rows;
+  }
+
+  async decline(actor: Actor, offerId: string) {
+    this.requireRole(actor, 'driver');
+    return this.db.transaction(async client => {
+      const result = await client.query<Offer>('SELECT * FROM yamu.offers WHERE id=$1 AND driver_id=$2', [offerId, actor.id]);
+      const offer = result.rows[0];
+      if (!offer) throw new NotFoundException('Offer not found.');
+      const trip = await this.get(offer.trip_id, client, true);
+      const change = await client.query(
+        `UPDATE yamu.offers SET declined_at=clock_timestamp(),expires_at=clock_timestamp()
+         WHERE id=$1 AND accepted_at IS NULL AND declined_at IS NULL AND expires_at>clock_timestamp()
+         AND EXISTS (SELECT FROM yamu.trips WHERE id=$2 AND status='requested'
+           AND updated_at>clock_timestamp()-interval '5 minutes')`, [offerId,trip.id]);
+      if (change.rowCount) await this.autoOffer(client, trip.id);
+      else if (!(await client.query('SELECT FROM yamu.offers WHERE id=$1 AND declined_at IS NOT NULL',[offerId])).rowCount) {
+        throw new ConflictException('This offer has closed.');
+      }
+      return { declined: true };
+    });
   }
 
   async accept(actor: Actor, offerId: string) {
@@ -387,7 +444,9 @@ export class Booking {
         await this.requireVerified(client, actor.id);
         const accepted = await client.query(
           `UPDATE yamu.offers SET accepted_at = clock_timestamp() WHERE id = $1
-           AND accepted_at IS NULL AND expires_at > clock_timestamp() RETURNING id`, [offerId],
+           AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > clock_timestamp()
+           AND EXISTS (SELECT FROM yamu.trips WHERE id=$2 AND updated_at>clock_timestamp()-interval '5 minutes')
+           RETURNING id`, [offerId,trip.id],
         );
         if (!accepted.rowCount) throw new ConflictException('This offer has expired.');
         await client.query('DELETE FROM yamu.driver_presence WHERE driver_id = $1', [actor.id]);
@@ -421,7 +480,10 @@ export class Booking {
     });
   }
 
-  async act(actor: Actor, tripId: string, action: Action, pin?: string) {
+  async act(actor: Actor, tripId: string, action: Action, pin?: string, reason?: string) {
+    if (action === 'cancel' && actor.role !== 'driver') {
+      await this.expireSearches(actor.role === 'rider' ? actor.id : undefined, tripId);
+    }
     const result = await this.db.transaction(async client => {
       const trip = await this.get(tripId, client, true);
       if (action === 'cancel') {
@@ -430,6 +492,8 @@ export class Booking {
         if (!['requested', 'assigned', 'arrived'].includes(trip.status)) {
           throw new ConflictException('Contact dispatch for help with this ride.');
         }
+        await client.query('UPDATE yamu.trips SET cancellation_reason=$2 WHERE id=$1',
+          [trip.id,reason ?? (actor.role === 'dispatcher' ? 'Cancelled by dispatch' : 'Other')]);
         await this.setStatus(client, trip, actor, 'cancelled');
       } else {
         if (actor.role !== 'driver' || actor.id !== trip.driver_id) throw new NotFoundException('Ride not found.');
