@@ -8,7 +8,7 @@ export default {
   async fetch(request) {
     const path = new URL(request.url).searchParams.get('path');
     const allowed = request.method === 'GET' ? reads.has(path) || documentPath.test(path)
-      : request.method === 'POST' && (path === 'admin/verifications' || offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
+      : request.method === 'POST' && (path === 'admin/feedback' || path === 'admin/support' || path === 'admin/verifications' || offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
     if (process.env.VERCEL_TARGET_ENV !== 'staging' || !allowed) {
       return new Response(null, { status: 404 });
     }

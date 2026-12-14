@@ -1,3 +1,4 @@
+import { Support } from './Support';
 import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -283,6 +284,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
+      <Support request={(path, body) => call(auth, path, body)} />
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
       <Matching auth={auth} />
       <MapRates auth={auth} />

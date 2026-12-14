@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { FeedbackController } from './feedback.js';
 import { VerificationController } from './verification.js';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
@@ -161,7 +162,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, BookingController, VerificationController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, BookingController, VerificationController, FeedbackController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

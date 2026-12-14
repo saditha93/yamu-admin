@@ -10,7 +10,7 @@ const database = process.env.TEST_DATABASE_URL;
 assert.ok(database && new URL(database).hostname === '127.0.0.1' && new URL(database).pathname === '/yamu_test',
   'Set TEST_DATABASE_URL to a disposable yamu_test database on 127.0.0.1.');
 const db = new pg.Client({ connectionString: database });
-const ids = Object.fromEntries(['rider', 'rider2', 'driver', 'driver2', 'dispatcher'].map(role => [role, randomUUID()]));
+const ids = Object.fromEntries(['rider', 'rider2', 'driver', 'driver2', 'dispatcher', 'dispatcher2'].map(role => [role, randomUUID()]));
 const { publicKey, privateKey } = await generateKeyPair('ES256');
 const jwk = { ...await exportJWK(publicKey), kid: 'test', alg: 'ES256' };
 const auth = createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] })));
@@ -188,6 +188,51 @@ test('shows the same cash receipt only to the ride participants', async () => {
   assert.deepEqual((await call('rider2', '/v1/receipts')).body, []);
   assert.deepEqual((await call(winner === 'driver' ? 'driver2' : 'driver', '/v1/receipts')).body, []);
   assert.equal((await call('dispatcher', '/v1/receipts')).status, 403);
+});
+
+test('ratings require a completed ride and its rider, protect comments and preserve gross receipts', async () => {
+  const review = {tripId:trip,stars:4,comment:'Private sample'};
+  const rate = (actor,values={}) => call(actor,'/v1/reviews',{...review,...values});
+  assert.equal((await rate('rider2')).status,404);
+  assert.equal((await rate(winner)).status,403);
+  assert.equal((await rate('rider',{stars:6})).status,400);
+  assert.equal((await rate('rider',{comment:'x'.repeat(501)})).status,400);
+  assert.deepEqual((await Promise.all([rate('rider'),rate('rider')])).map(v=>v.status),[200,200]);
+  assert.equal((await rate('rider',{stars:2})).status,409);
+  assert.equal((await call('rider','/v1/history')).body.items[0].review.comment,review.comment);
+  assert.equal((await call(winner,'/v1/history')).body.items[0].review,null);
+  assert.equal((await call('rider','/v1/earnings')).status,403);
+  assert.deepEqual((await call(winner,'/v1/earnings')).body,{rides:1,total:175000,today:175000,week:175000,ratings:1,average:4});
+  const other = winner==='driver'?'driver2':'driver';
+  assert.equal((await call(other,'/v1/earnings')).body.total,0);
+  assert.equal((await call('dispatcher','/v1/admin/feedback',{list:'reviews'})).body.items[0].comment,review.comment);
+});
+
+test('only the reporting participant and MFA dispatch see a case, and only its owner can resolve it',async()=>{
+  const report={tripId:trip,category:'Fare',details:'Example issue'};
+  const send=(who)=>call(who,'/v1/support',report);
+  const inbox=(list='active')=>call('dispatcher','/v1/admin/feedback',{list});
+  const update=(actor,action,id,reply)=>call(actor,'/v1/admin/support',{id,action,reply});
+  assert.equal((await send('rider2')).status,404);
+  assert.deepEqual((await Promise.all([send('rider'),send('rider')])).map(r=>r.status),[200,200]);
+  assert.equal((await call(winner,'/v1/history')).body.items[0].issue,null);
+  for (const who of ['staffWithoutMfa','rider',winner]) assert.equal((await call(who,'/v1/admin/feedback',{list:'active'})).status,403);
+  const list=(await inbox()).body.items;
+  assert.equal(list.length,1);
+  const id=list[0].id;
+  assert.equal((await update('dispatcher','resolve',id,'Closed')).status,409);
+  const staff=['dispatcher','dispatcher2'];
+  const race=await Promise.all(staff.map(who=>update(who,'claim',id)));
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  const owner=staff[race.findIndex(r=>r.status===200)];
+  assert.equal((await update(staff.find(who=>who!==owner),'resolve',id,'Not mine')).status,409);
+  assert.equal((await update(owner,'resolve',id,'Checked sample')).status,200);
+  assert.equal((await update(owner,'resolve',id,'Overwrite')).status,409);
+  assert.equal((await inbox()).body.items.length,0);
+  assert.equal((await inbox('resolved')).body.items[0].reply,'Checked sample');
+  assert.equal((await call('rider','/v1/history')).body.items[0].issue.reply,'Checked sample');
+  assert.equal((await send(winner)).body.status,'Open');
+  assert.equal((await call(winner,'/v1/history')).body.items[0].issue.reply,null);
 });
 
 test('rejects expired offers and locks pickup after five incorrect PINs', async () => {
@@ -502,4 +547,17 @@ test('private driver review gates dispatch, invalidates old decisions and withdr
   assert.equal((await call('driver',mine,form)).body.status,'pending');
   const log = await db.query('SELECT actor_id FROM yamu.driver_check_events WHERE driver_id=$1 AND action=$2',[ids.driver,'approved']);
   assert.deepEqual(log.rows.map(row=>row.actor_id),[ids.dispatcher,ids.dispatcher]);
+});
+
+test('history pages do not overlap and cancelled rides cannot be rated',async()=>{
+  const first=(await call('rider','/v1/history')).body;
+  assert.equal(first.items.length,10);
+  assert.ok(first.next);
+  const second=(await call('rider','/v1/history?before='+first.next)).body;
+  assert.ok(second.items.length);
+  assert.ok(second.items.every(item=>first.items.every(other=>other.id!==item.id)));
+  assert.equal((await call('rider','/v1/history?before=bad')).status,400);
+  assert.equal((await call('dispatcher','/v1/history')).status,403);
+  const cancelled=first.items.find(t=>t.status==='cancelled');
+  assert.equal((await call('rider','/v1/reviews',{tripId:cancelled.id,stars:4,comment:''})).status,404);
 });

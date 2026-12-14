@@ -1,0 +1,133 @@
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header,
+  HttpCode, NotFoundException, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { z } from 'zod';
+import { AccountGuard, type ActorRequest } from './auth.js';
+import { Database } from './database.js';
+
+const review = z.strictObject({ tripId:z.uuid(), stars:z.number().int().min(1).max(5), comment:z.string().trim().max(500) });
+const issue = z.strictObject({ tripId:z.uuid(), category:z.enum(['Fare','Lost item','Conduct','Other']),
+  details:z.string().trim().min(5).max(1000) });
+const change = z.discriminatedUnion('action', [
+  z.strictObject({ id:z.uuid(), action:z.literal('claim') }),
+  z.strictObject({ id:z.uuid(), action:z.literal('resolve'), reply:z.string().trim().min(3).max(1000) }),
+]);
+const caseState = "CASE WHEN s.resolved_at IS NOT NULL THEN 'Resolved' WHEN s.owner_id IS NOT NULL THEN 'In review' ELSE 'Open' END";
+function parse<T>(schema:z.ZodType<T>, value:unknown) {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new BadRequestException('Check the details and retry.');
+  return result.data;
+}
+function page(rows:Record<string,unknown>[], key:string) {
+  const items = rows.slice(0,10);
+  return { items, next: rows.length > 10 ? items[9][key] : null };
+}
+
+@Controller('v1')
+@UseGuards(AccountGuard)
+export class FeedbackController {
+  constructor(private readonly db: Database) {}
+
+  @Get('history')
+  @Header('Cache-Control','private, no-store')
+  async history(@Req() {actor}:ActorRequest,@Query('before') cursor:unknown) {
+    if (actor.role==='dispatcher') throw new ForbiddenException();
+    const before = parse(z.uuid().optional(),cursor);
+    const owner = actor.role==='driver' ? 'driver_id' : 'rider_id';
+    const result = await this.db.pool.query(`
+      SELECT t.id,t.status,t.updated_at AS "endedAt",q.pickup,q.dropoff,c.fare_minor AS "fareMinor",
+        c.recorded_at AS "cashRecordedAt",CASE WHEN t.rider_id=$1 THEN t.cancellation_reason END AS "cancellationReason",
+        CASE WHEN t.rider_id=$1 AND v.stars IS NOT NULL THEN json_build_object('stars',v.stars,'comment',v.comment) END AS review,
+        CASE WHEN s.id IS NOT NULL THEN json_build_object('category',s.category,'status',${caseState},'reply',s.reply) END AS issue
+      FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id=q.id
+      LEFT JOIN yamu.cash_receipts c ON c.trip_id=t.id
+      LEFT JOIN yamu.reviews v ON v.trip_id=t.id AND t.rider_id=$1
+      LEFT JOIN yamu.support_cases s ON s.trip_id=t.id AND s.reporter=$1
+      WHERE t.${owner}=$1 AND t.status IN ('completed','cancelled')
+        AND ($2::uuid IS NULL OR (t.updated_at,t.id)<(SELECT updated_at,id FROM yamu.trips WHERE id=$2 AND ${owner}=$1))
+      ORDER BY t.updated_at DESC,t.id DESC LIMIT 11`,[actor.id,before]);
+    return page(result.rows,'id');
+  }
+
+  @Get('earnings')
+  @Header('Cache-Control','private, no-store')
+  async earnings(@Req() {actor}:ActorRequest) {
+    if (actor.role!=='driver') throw new ForbiddenException();
+    const result = await this.db.pool.query(`
+      SELECT count(*)::int AS rides, coalesce(sum(c.fare_minor),0)::float8 AS total,
+        coalesce(sum(c.fare_minor) FILTER (WHERE c.recorded_at>=date_trunc('day',now(),'Asia/Colombo')),0)::float8 AS today,
+        coalesce(sum(c.fare_minor) FILTER (WHERE c.recorded_at>=date_trunc('week',now(),'Asia/Colombo')),0)::float8 AS week,
+        round(avg(v.stars),2)::float8 AS average,count(v.stars)::int AS ratings
+      FROM yamu.cash_receipts c LEFT JOIN yamu.reviews v ON v.trip_id=c.trip_id WHERE c.driver_id=$1`,[actor.id]);
+    return result.rows[0];
+  }
+
+  @Post('reviews')
+  @HttpCode(200)
+  async rate(@Req() {actor}:ActorRequest,@Body() body:unknown) {
+    if (actor.role!=='rider') throw new ForbiddenException();
+    const a = parse(review,body);
+    await this.db.pool.query(`INSERT INTO yamu.reviews(trip_id,stars,comment)
+      SELECT id,$3,$4 FROM yamu.trips WHERE id=$1 AND rider_id=$2 AND status='completed'
+      ON CONFLICT DO NOTHING`,[a.tripId,actor.id,a.stars,a.comment]);
+    const saved = (await this.db.pool.query(`SELECT stars,comment FROM yamu.reviews v JOIN yamu.trips t ON t.id=v.trip_id
+      WHERE t.id=$1 AND t.rider_id=$2`,[a.tripId,actor.id])).rows[0];
+    if (!saved) throw new NotFoundException('Completed ride not found.');
+    if (saved.stars!==a.stars || saved.comment!==a.comment) throw new ConflictException('Already rated. Reopen ride history.');
+    return saved;
+  }
+
+  @Post('support')
+  @HttpCode(200)
+  async report(@Req() {actor}:ActorRequest,@Body() body:unknown) {
+    if (actor.role==='dispatcher') throw new ForbiddenException();
+    const a = parse(issue,body);
+    await this.db.pool.query(`INSERT INTO yamu.support_cases(trip_id,reporter,category,details)
+      SELECT id,$2,$3,$4 FROM yamu.trips WHERE id=$1 AND (rider_id=$2 OR driver_id=$2)
+      AND status IN ('completed','cancelled') ON CONFLICT DO NOTHING`,[a.tripId,actor.id,a.category,a.details]);
+    const saved = (await this.db.pool.query(`SELECT category,details,reply,${caseState} AS status
+      FROM yamu.support_cases s WHERE trip_id=$1 AND reporter=$2`,[a.tripId,actor.id])).rows[0];
+    if (!saved) throw new NotFoundException('Past ride not found.');
+    if (saved.category!==a.category || saved.details!==a.details) throw new ConflictException('Already reported. Reopen ride history.');
+    return saved;
+  }
+
+  @Post('admin/feedback')
+  @HttpCode(200)
+  @Header('Cache-Control','private, no-store')
+  async inbox(@Req() {actor}:ActorRequest,@Body() body:unknown) {
+    if (actor.role!=='dispatcher') throw new ForbiddenException();
+    const a = parse(z.strictObject({list:z.enum(['active','resolved','reviews']),before:z.uuid().nullish()}),body);
+    if (a.list==='reviews') {
+      const result = await this.db.pool.query(`
+        SELECT v.trip_id AS id,v.trip_id AS "tripId",v.created_at AS "createdAt",v.stars,v.comment,d.display_name AS driver
+        FROM yamu.reviews v JOIN yamu.trips t ON t.id=v.trip_id JOIN yamu.accounts d ON d.id=t.driver_id
+        WHERE $1::uuid IS NULL OR (v.created_at,v.trip_id)<(SELECT created_at,trip_id FROM yamu.reviews WHERE trip_id=$1)
+        ORDER BY v.created_at DESC,v.trip_id DESC LIMIT 11`,[a.before]);
+      return page(result.rows,'id');
+    }
+    const result = await this.db.pool.query(`
+      SELECT s.id,s.trip_id AS "tripId",s.created_at AS "createdAt",s.category,s.details,s.reply,
+        ${caseState} AS status,r.role AS reporter,r.display_name AS name,o.display_name AS owner,s.owner_id=$2 AS mine,
+        s.resolved_at AS "resolvedAt"
+      FROM yamu.support_cases s JOIN yamu.accounts r ON r.id=s.reporter LEFT JOIN yamu.accounts o ON o.id=s.owner_id
+      WHERE (s.resolved_at IS NOT NULL)=$3 AND ($1::uuid IS NULL OR
+        (s.created_at,s.id)<(SELECT created_at,id FROM yamu.support_cases WHERE id=$1))
+      ORDER BY s.created_at DESC,s.id DESC LIMIT 11`,[a.before,actor.id,a.list==='resolved']);
+    return page(result.rows,'id');
+  }
+
+  @Post('admin/support')
+  @HttpCode(200)
+  @Header('Cache-Control','private, no-store')
+  async handle(@Req() {actor}:ActorRequest,@Body() body:unknown) {
+    if (actor.role!=='dispatcher') throw new ForbiddenException();
+    const a = parse(change,body);
+    const result = a.action==='claim'
+      ? await this.db.pool.query(`UPDATE yamu.support_cases SET owner_id=$2,claimed_at=now()
+          WHERE id=$1 AND owner_id IS NULL`,[a.id,actor.id])
+      : await this.db.pool.query(`UPDATE yamu.support_cases SET reply=$3,resolved_at=now()
+          WHERE id=$1 AND owner_id=$2 AND resolved_at IS NULL`,[a.id,actor.id,a.reply]);
+    if (!result.rowCount) throw new ConflictException('Case already changed or assigned to another reviewer. Refresh the list.');
+    return { ok:true };
+  }
+}
