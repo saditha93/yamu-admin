@@ -1,3 +1,4 @@
+import { remember } from './places.js';
 import { eligible } from './verification.js';
 import { price, type Pins, type Point, type Tariff } from './pricing.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -205,7 +206,7 @@ export class Booking {
     try {
       return await this.db.transaction(async client => {
         const quote = await client.query(
-          'SELECT id FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
+          'SELECT id,route_id,map_details FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
         );
         if (!quote.rows[0]) throw new NotFoundException('Quote not found.');
         const existing = await client.query<{ id: string }>('SELECT id FROM yamu.trips WHERE quote_id = $1', [quoteId]);
@@ -219,6 +220,8 @@ export class Booking {
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
         await this.recordEvent(client, id, 1, actor.id, 'requested');
+        const source = quote.rows[0];
+        if (source.map_details) await remember(client,actor.id,source.route_id,source.map_details.dropoff);
         await this.autoOffer(client, id);
         return this.snapshot(await this.get(id, client), actor);
       });

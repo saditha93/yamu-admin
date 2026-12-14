@@ -4,7 +4,7 @@ export type Point = { latitude: number; longitude: number };
 export type Tariff = { baseLkr: number; kmLkr: number; radiusKm: number };
 export type Pins = { pickup: Point; dropoff: Point };
 
-function distance(a: Point, b: Point) {
+export function distance(a: Point, b: Point) {
   const rad = Math.PI / 180;
   const h = Math.sin((b.latitude - a.latitude) * rad / 2) ** 2 +
     Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) *

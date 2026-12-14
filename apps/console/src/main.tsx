@@ -1,3 +1,4 @@
+import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
 import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -288,6 +289,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
       <Matching auth={auth} />
       <MapRates auth={auth} />
+      <PlaceSettings request={(path, body) => call(auth, path, body)} />
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">

@@ -547,6 +547,7 @@ test('private driver review gates dispatch, invalidates old decisions and withdr
   assert.equal((await call('driver',mine,form)).body.status,'pending');
   const log = await db.query('SELECT actor_id FROM yamu.driver_check_events WHERE driver_id=$1 AND action=$2',[ids.driver,'approved']);
   assert.deepEqual(log.rows.map(row=>row.actor_id),[ids.dispatcher,ids.dispatcher]);
+  assert.equal((await call('rider','/v1/trips/'+ride.body.id+'/cancel',{})).status,200);
 });
 
 test('history pages do not overlap and cancelled rides cannot be rated',async()=>{
@@ -560,4 +561,71 @@ test('history pages do not overlap and cancelled rides cannot be rated',async()=
   assert.equal((await call('dispatcher','/v1/history')).status,403);
   const cancelled=first.items.find(t=>t.status==='cancelled');
   assert.equal((await call('rider','/v1/reviews',{tripId:cancelled.id,stars:4,comment:''})).status,404);
+});
+
+test('places are private per rider and area, names unique, and admins see counts only', async () => {
+  await db.query('UPDATE yamu.service_routes SET map_enabled=true,pickup_lat=7,pickup_lon=81,radius_km=15 WHERE id=$1',[routeId]);
+  const path='/v1/places/'+routeId;
+  const admin='/v1/admin/places';
+  const save={action:'save',label:'Home',latitude:7.02,longitude:81};
+  for (const role of ['driver','dispatcher']) {
+    assert.equal((await call(role,path)).status,403);
+    assert.equal((await call(role,path,save)).status,403);
+  }
+  for (const role of ['driver','rider','staffWithoutMfa']) {
+    assert.equal((await call(role,admin)).status,403);
+    assert.equal((await call(role,admin,{enabled:false,days:0})).status,403);
+  }
+  assert.equal((await call('rider',path,{...save,latitude:8})).status,400);
+  assert.equal((await call('rider',path,{...save,label:' '})).status,400);
+  const race=await Promise.all([save,{...save,label:'home'}].map(body=>call('rider',path,body)));
+  assert.deepEqual(race.map(x=>x.status).sort(),[200,409]);
+  const id=race.find(x=>x.status===200).body.saved[0].id;
+  assert.deepEqual((await call('rider2',path)).body.saved,[]);
+  assert.equal((await call('rider2',path,{action:'rename',id,label:'Work'})).status,404);
+  await call('rider2',path,{action:'remove',id});
+  assert.equal((await call('rider',path,{action:'rename',id,label:'Work'})).body.saved[0].label,'Work');
+  const stats=(await call('dispatcher',admin)).body;
+  assert.deepEqual(Object.keys(stats).sort(),['days','enabled','recent','saved']);
+  assert.equal(stats.saved,1);
+  assert.equal((await call('dispatcher',admin,{enabled:true,days:91})).status,400);
+  await call('dispatcher',admin,{enabled:false,days:30});
+  assert.equal((await call('rider',path,save)).status,409);
+  assert.deepEqual((await call('rider',path,{action:'remove',id})).body.saved,[]);
+  await call('dispatcher',admin,{enabled:true,days:30});
+});
+
+test('only booked destinations become recent, capped at ten, removable, expiring and independent of history',async()=>{
+  const path='/v1/places/'+routeId;
+  const list=async()=> (await call('rider',path)).body.recent;
+  const days=async days=>call('dispatcher','/v1/admin/places',{enabled:true,days});
+  await call('rider',path,{action:'clear'});
+  const quote=async latitude=>(await call('rider','/v1/map-quotes',{routeId,pickup:{latitude:7,longitude:81},dropoff:{latitude,longitude:81}})).body.id;
+  const book=async quoteId=>{
+    const result=await call('rider','/v1/trips',{quoteId});
+    assert.equal(result.status,200);
+    await call('rider','/v1/trips/'+result.body.id+'/cancel',{});
+  };
+  const first=await quote(7.01);
+  assert.deepEqual(await list(),[]);
+  await book(first);
+  await book(first);
+  await book(await quote(7.01));
+  assert.equal((await list()).length,1);
+  for(let i=2;i<=11;i++) await book(await quote(7+i/100));
+  const items=await list();
+  assert.equal(items.length,10);
+  assert.equal(items[0].latitude,7.11);
+  assert.ok(!items.find(p=>p.latitude===7.01));
+  assert.deepEqual((await call('rider2',path)).body.recent,[]);
+  assert.equal((await call('rider',path,{action:'remove',id:items[0].id})).body.recent.length,9);
+  await db.query("UPDATE yamu.rider_places SET used_at=now()-interval '3 days' WHERE rider_id=$1 AND label IS NULL",[ids.rider]);
+  await days(2);
+  await days(30);
+  assert.deepEqual(await list(),[]);
+  await days(0);
+  await book(await quote(7.02));
+  assert.deepEqual(await list(),[]);
+  assert.ok((await call('rider','/v1/history')).body.items.length);
+  await days(30);
 });
