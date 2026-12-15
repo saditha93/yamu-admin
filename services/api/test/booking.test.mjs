@@ -488,6 +488,82 @@ test('search timeout caps the last offer, rejects late acceptance and releases r
   await call('rider','/v1/trips/'+again.id+'/cancel',{});
 });
 
+test('reservations enforce roles, pickup window, quote ownership, spacing and idempotency',async()=>{
+  await db.query('UPDATE yamu.service_routes SET auto_offer=true,pickup_lat=7,pickup_lon=81 WHERE id=$1',[routeId]);
+  const url='/v1/schedules', admin='/v1/admin/schedules';
+  const quote=(await call('rider','/v1/quotes',{routeId})).body;
+  assert.equal(quote.schedule.leadMinutes,15);
+  const pickupAt=new Date(Date.now()+3600000).toISOString();
+  const body={quoteId:quote.id,pickupAt};
+  for (const role of ['rider','driver','staffWithoutMfa']) assert.equal((await call(role,admin)).status,403);
+  assert.equal((await call('driver',url,body)).status,403);
+  assert.equal((await call('rider2',url,body)).status,409);
+  for (const minutes of [5,12000]) assert.equal((await call('rider',url,{...body,pickupAt:new Date(Date.now()+minutes*60000).toISOString()})).status,409);
+  const results=await Promise.all([call('rider',url,body),call('rider',url,body)]);
+  assert.deepEqual(results.map(x=>x.status),[201,201]);
+  assert.equal(results[1].body.length,1);
+  const id=results[0].body[0].id;
+  assert.equal((await call('rider','/v1/trips',{quoteId:quote.id})).status,409);
+  assert.equal((await call('rider2',url)).body.length,0);
+  assert.equal((await call('rider2',url+'/'+id+'/cancel',{})).status,409);
+  assert.equal((await call('rider',url,{quoteId:await makeQuote('rider'),pickupAt})).status,409);
+  assert.equal((await call('dispatcher',admin,{action:'dispatch',id})).status,409);
+  assert.equal((await db.query('SELECT yamu.dispatch_due() AS n')).rows[0].n,0);
+  assert.equal((await call('rider',url+'/'+id+'/cancel',{})).body.length,0);
+});
+
+test('paused schedules preserve reservations, concurrent workers offer once at original fare after quote expiry',async()=>{
+  const url='/v1/schedules', admin='/v1/admin/schedules';
+  const quote=(await call('rider','/v1/quotes',{routeId})).body;
+  const pickupAt=new Date(Date.now()+3600000).toISOString();
+  const id=(await call('rider',url,{quoteId:quote.id,pickupAt})).body[0].id;
+  const policy={action:'policy',routeId,enabled:false,leadMinutes:30,horizonDays:3};
+  assert.equal((await call('dispatcher',admin,policy)).body.items[0].id,id);
+  assert.equal((await call('rider',url,{quoteId:await makeQuote('rider'),pickupAt:new Date(Date.now()+86400000).toISOString()})).status,409);
+  await db.query("UPDATE yamu.quotes SET expires_at=now()-interval '1 minute' WHERE id=$1",[quote.id]);
+  await db.query("UPDATE yamu.scheduled_rides SET pickup_at=now()+interval '4 minutes' WHERE id=$1",[id]);
+  await db.query('DELETE FROM yamu.driver_presence');
+  await call('driver','/v1/drivers/me/presence',{point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+  await Promise.all([db.query('SELECT yamu.dispatch_due()'),call('dispatcher',admin,{action:'dispatch',id})]);
+  const offers=(await call('driver','/v1/drivers/me/offers')).body;
+  assert.equal(offers.length,1);
+  assert.equal(offers[0].fareMinor,quote.fareMinor);
+  const trip=(await call('driver','/v1/offers/'+offers[0].id+'/accept',{})).body;
+  assert.ok(trip.pickupAt);
+  assert.equal(trip.pickupAt,offers[0].pickupAt);
+  assert.equal((await call('rider','/v1/trips/active')).body.trip.id,trip.id);
+  await call('rider','/v1/trips/'+trip.id+'/cancel',{reason:'Plans changed'});
+  await call('dispatcher',admin,{...policy,enabled:true});
+  await db.query('DELETE FROM yamu.driver_presence');
+});
+
+test('admin cancellation, missed windows, conflicting active trips and no driver produce visible outcomes',async()=>{
+  const url='/v1/schedules',admin='/v1/admin/schedules';
+  async function create(minutes=4){
+    const body={quoteId:await makeQuote('rider'),pickupAt:new Date(Date.now()+3600000).toISOString()};
+    const id=(await call('rider',url,body)).body[0].id;
+    await db.query('UPDATE yamu.scheduled_rides SET pickup_at=now()+make_interval(mins=>$2) WHERE id=$1',[id,minutes]);
+    return id;
+  }
+  const id=await create();
+  assert.equal((await call('dispatcher',admin,{action:'cancel',id,reason:'Service paused'})).status,200);
+  assert.ok((await call('rider',url)).body.some(x=>x.reason==='Service paused'));
+  await create(-1);
+  await db.query('SELECT yamu.dispatch_due()');
+  assert.ok((await call('rider',url)).body.some(x=>x.reason==='Pickup time passed'));
+  await create();
+  const trip=(await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body;
+  await db.query('SELECT yamu.dispatch_due()');
+  assert.ok((await call('rider',url)).body.some(x=>x.reason==='Another ride is active'));
+  await call('rider','/v1/trips/'+trip.id+'/cancel',{});
+  const last=await create();
+  assert.equal((await call('dispatcher',admin,{action:'dispatch',id:last})).status,200);
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '6 minutes' WHERE status='requested'");
+  await db.query('SELECT yamu.dispatch_due()');
+  assert.ok((await call('rider',url)).body.some(x=>x.reason==='No driver available'));
+  await db.query('UPDATE yamu.service_routes SET auto_offer=false WHERE id=$1',[routeId]);
+});
+
 test('private driver review gates dispatch, invalidates old decisions and withdraws offers on suspension', async () => {
   const sharp = (await import('sharp')).default;
   const photo = (await sharp(randomBytes(640 * 480 * 3), {raw:{width:640,height:480,channels:3}}).jpeg().toBuffer()).toString('base64');
