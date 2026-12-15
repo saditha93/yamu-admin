@@ -597,6 +597,60 @@ test('expired and consumed fares cannot be reserved, concurrent immediate and ad
   await db.query('UPDATE yamu.service_routes SET auto_offer=false WHERE id=$1',[routeId]);
 });
 
+test('push registrations are private, role-bound, replaceable and removable only by their owner', async()=>{
+  const token='t'.repeat(64), next='u'.repeat(64), register='/v1/push/register', remove='/v1/push/remove';
+  assert.equal((await call(null,register,{token,role:'rider'})).status,401);
+  assert.equal((await call('rider',register,{token,role:'driver'})).status,403);
+  assert.equal((await call('driver',register,{token:'short',role:'driver'})).status,400);
+  for (const input of [{token},{token},{token:next,previous:token}])
+    assert.deepEqual((await call('rider',register,{role:'rider',...input})).body,{enabled:true});
+  await call('rider2',remove,{token:next});
+  assert.deepEqual((await db.query('SELECT account_id,token FROM yamu.push_devices')).rows,[{account_id:ids.rider,token:next}]);
+  await call('rider2',register,{role:'rider',token:next});
+  assert.deepEqual((await db.query('SELECT account_id FROM yamu.push_devices')).rows,[{account_id:ids.rider2}]);
+  await call('rider2',remove,{token:next});
+  assert.equal((await db.query('SELECT 1 FROM yamu.push_devices')).rowCount,0);
+});
+
+test('offer, assignment, arrival and cancellation pushes respect leases, stale state and sign-out',async()=>{
+  const tokens={rider:'r'.repeat(64),driver:'d'.repeat(64),driver2:'e'.repeat(64)};
+  for (const [name,token] of Object.entries(tokens)) await call(name,'/v1/push/register',{role:name.replace('2',''),token});
+  const ride=(await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body.id;
+  const offer=async driver=> (await call('dispatcher','/v1/admin/trips/'+ride+'/offers',{driverId:ids[driver]})).body;
+  const first=await offer('driver');
+  const claim='SELECT * FROM public.yamu_claim_push()';
+  const worker=new pg.Client({connectionString:database});
+  await worker.connect();
+  try {
+    const jobs=(await Promise.all([db.query(claim),worker.query(claim)])).flatMap(r=>r.rows);
+    assert.equal(jobs.length,1); assert.equal(jobs[0].token,tokens.driver);
+    assert.equal(jobs[0].kind,'offer');
+    await db.query("UPDATE yamu.push_jobs SET available=now()-interval '1 second'");
+    const retry=(await db.query(claim)).rows[0];
+    assert.equal(retry.attempt,2);
+    await db.query("SELECT public.yamu_finish_push($1,1,'sent')",[retry.job_id]);
+    assert.equal((await db.query('SELECT 1 FROM yamu.push_jobs')).rowCount,1);
+    await db.query("SELECT public.yamu_finish_push($1,2,'sent')",[retry.job_id]);
+    assert.equal((await db.query('SELECT 1 FROM yamu.push_jobs')).rowCount,0);
+    await offer('driver2');
+    await call('driver','/v1/offers/'+first.id+'/accept',{});
+    const assigned=(await db.query(claim)).rows;
+    assert.deepEqual(assigned.map(j=>[j.kind,j.token]),[['assigned',tokens.rider]]);
+    await call('driver','/v1/trips/'+ride+'/arrive',{});
+    assert.deepEqual((await db.query(claim)).rows.map(j=>j.kind),['arrived']);
+    await call('rider','/v1/trips/'+ride+'/cancel',{});
+    const cancelled=(await db.query(claim)).rows;
+    assert.deepEqual(cancelled.map(j=>j.role).sort(),['driver','rider']);
+    const stale=cancelled.find(j=>j.role==='driver');
+    await db.query("SELECT public.yamu_finish_push($1,1,'invalid')",[stale.job_id]);
+    assert.equal((await db.query('SELECT 1 FROM yamu.push_devices WHERE account_id=$1',[ids.driver])).rowCount,0);
+  } finally {
+    await worker.end();
+    for(const [name,token] of Object.entries(tokens))await call(name,'/v1/push/remove',{token});
+  }
+  assert.equal((await db.query('SELECT 1 FROM yamu.push_jobs')).rowCount,0);
+});
+
 test('private driver review gates dispatch, invalidates old decisions and withdraws offers on suspension', async () => {
   const sharp = (await import('sharp')).default;
   const photo = (await sharp(randomBytes(640 * 480 * 3), {raw:{width:640,height:480,channels:3}}).jpeg().toBuffer()).toString('base64');

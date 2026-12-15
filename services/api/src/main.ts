@@ -1,3 +1,4 @@
+import { PushController } from './push.js';
 import { ScheduleController } from './schedules.js';
 import 'reflect-metadata';
 import { PlacesController } from './places.js';
@@ -164,7 +165,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
