@@ -564,6 +564,39 @@ test('admin cancellation, missed windows, conflicting active trips and no driver
   await db.query('UPDATE yamu.service_routes SET auto_offer=false WHERE id=$1',[routeId]);
 });
 
+test('dispatch and cancellation serialize and prevent an orphan trip',async()=>{
+  await db.query('UPDATE yamu.service_routes SET auto_offer=true WHERE id=$1',[routeId]);
+  const quoteId=await makeQuote('rider');
+  const pickupAt=new Date(Date.now()+7200000).toISOString();
+  const id=(await call('rider','/v1/schedules',{quoteId,pickupAt})).body[0].id;
+  await db.query("UPDATE yamu.scheduled_rides SET pickup_at=now()+interval '4 minutes' WHERE id=$1",[id]);
+  const [cancel,dispatch]=await Promise.all([
+    call('rider','/v1/schedules/'+id+'/cancel',{}),
+    call('dispatcher','/v1/admin/schedules',{action:'dispatch',id}),
+  ]);
+  assert.deepEqual([cancel.status,dispatch.status].sort(),[200,409]);
+  const trips=await db.query('SELECT id FROM yamu.trips WHERE quote_id=$1',[quoteId]);
+  assert.equal(trips.rowCount,dispatch.status===200 ? 1 : 0);
+  if (trips.rowCount) await call('rider','/v1/trips/'+trips.rows[0].id+'/cancel',{});
+  await db.query('UPDATE yamu.service_routes SET auto_offer=false WHERE id=$1',[routeId]);
+});
+
+test('expired and consumed fares cannot be reserved, concurrent immediate and advance intent have one winner',async()=>{
+  await db.query('UPDATE yamu.service_routes SET auto_offer=true WHERE id=$1',[routeId]);
+  const pickupAt=new Date(Date.now()+7200000).toISOString();
+  const expired=await makeQuote('rider');
+  await db.query("UPDATE yamu.quotes SET expires_at=now()-interval '1 minute' WHERE id=$1",[expired]);
+  assert.equal((await call('rider','/v1/schedules',{quoteId:expired,pickupAt})).status,409);
+  const quoteId=await makeQuote('rider');
+  const [now,later]=await Promise.all([
+    call('rider','/v1/trips',{quoteId}),call('rider','/v1/schedules',{quoteId,pickupAt}),
+  ]);
+  assert.deepEqual([now.status,later.status].sort(),[201,409]);
+  if (now.status===201) await call('rider','/v1/trips/'+now.body.id+'/cancel',{});
+  else await call('rider','/v1/schedules/'+later.body[0].id+'/cancel',{});
+  await db.query('UPDATE yamu.service_routes SET auto_offer=false WHERE id=$1',[routeId]);
+});
+
 test('private driver review gates dispatch, invalidates old decisions and withdraws offers on suspension', async () => {
   const sharp = (await import('sharp')).default;
   const photo = (await sharp(randomBytes(640 * 480 * 3), {raw:{width:640,height:480,channels:3}}).jpeg().toBuffer()).toString('base64');

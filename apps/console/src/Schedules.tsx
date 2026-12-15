@@ -14,6 +14,7 @@ export function Schedules({request}:{request:Request}) {
   const [data,setData]=useState<Dashboard>();
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
+  const [cancelling,setCancelling]=useState<string>();
   const [busy,setBusy]=useState(false);
   const running=useRef(false);
   const current=useRef(request);
@@ -28,7 +29,7 @@ export function Schedules({request}:{request:Request}) {
     try {
       const result=await current.current<Dashboard>('admin/schedules',body);
       setData(result);
-      if (body) setMessage('Schedule updated.');
+      if (body) { setMessage('Schedule updated.'); setCancelling(undefined); }
     } catch (e) { setError(e instanceof Error ? e.message : 'Refresh to check the latest status.'); }
     finally { running.current=false; setBusy(false); }
   }
@@ -56,11 +57,21 @@ export function Schedules({request}:{request:Request}) {
         {ride.reason && <p>{ride.reason}</p>}
         {ride.status==='scheduled' && <footer>
           <button className="primary" disabled={!ride.due || busy} onClick={()=>void refresh({action:'dispatch',id:ride.id})}>Dispatch now</button>
-          <button disabled={busy} onClick={()=>{
-            const reason=window.prompt('Cancel this reservation? Enter a reason for the rider (3–120 characters).');
-            if (reason!==null) void refresh({action:'cancel',id:ride.id,reason});
-          }}>Cancel reservation</button>
+          {cancelling!==ride.id && <button disabled={busy} onClick={()=>setCancelling(ride.id)}>Cancel reservation</button>}
         </footer>}
+        {ride.status==='scheduled' && cancelling===ride.id && <form onSubmit={e=>{
+          e.preventDefault();
+          const reason=new FormData(e.currentTarget).get('reason');
+          void refresh({action:'cancel',id:ride.id,reason});
+        }}>
+          <label>Reason shown to the rider
+            <input name="reason" required minLength={3} maxLength={120} autoFocus/>
+          </label>
+          <footer>
+            <button type="button" disabled={busy} onClick={()=>setCancelling(undefined)}>Keep ride</button>
+            <button type="submit" disabled={busy}>Confirm cancellation</button>
+          </footer>
+        </form>}
       </article>)}
       <h3>Booking windows</h3>
       <p>Pausing new reservations keeps existing pickups. Keep automatic offers on for those rides.</p>

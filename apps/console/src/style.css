@@ -134,3 +134,4 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .schedules footer { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
 .schedules p,.schedules small { color:#496159; overflow-wrap:anywhere; }
 .schedules [role=alert] { color:#a63223; }
+.schedules input[name=reason] { display:block; width:100%; max-width:40rem; padding:12px; margin-top:8px; border:1px solid #9bac9e; border-radius:8px; font:inherit; }
