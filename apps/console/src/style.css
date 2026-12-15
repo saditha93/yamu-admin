@@ -130,3 +130,7 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .place-policy p { margin: 0; }
 .place-policy input[type=number] { max-width: 10rem; }
 .place-policy button { justify-self: start; }
+.schedules article,.schedules form { border-top:1px solid #d9e4df; padding:16px 0; }
+.schedules footer { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+.schedules p,.schedules small { color:#496159; overflow-wrap:anywhere; }
+.schedules [role=alert] { color:#a63223; }

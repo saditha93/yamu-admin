@@ -1,3 +1,4 @@
+import { Schedules } from './Schedules';
 import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
 import { Verification } from './Verification';
@@ -7,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -285,6 +286,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
+      <Schedules request={(path,body)=>call(auth,path,body)} />
       <Support request={(path, body) => call(auth, path, body)} />
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
       <Matching auth={auth} />
@@ -298,7 +300,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </div></div>
           {shown.length ? <ul className="trip-list">{shown.map(trip => <li key={trip.id}>
             <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
-              <div><strong>{trip.pickup} → {trip.dropoff}</strong><span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
+              <div><strong>{trip.pickup} → {trip.dropoff}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
           </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}

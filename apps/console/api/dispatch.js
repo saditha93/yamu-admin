@@ -1,14 +1,14 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 
 const documentPath = /^admin\/verifications\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/(licence|registration|insurance)$/;
-const reads = new Set(['admin/places', 'admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
+const reads = new Set(['admin/schedules','admin/places', 'admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
 const offer = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/offers$/i;
 
 export default {
   async fetch(request) {
     const path = new URL(request.url).searchParams.get('path');
     const allowed = request.method === 'GET' ? reads.has(path) || documentPath.test(path)
-      : request.method === 'POST' && (path === 'admin/places' || path === 'admin/feedback' || path === 'admin/support' || path === 'admin/verifications' || offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
+      : request.method === 'POST' && (path === 'admin/schedules' || path === 'admin/places' || path === 'admin/feedback' || path === 'admin/support' || path === 'admin/verifications' || offer.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
     if (process.env.VERCEL_TARGET_ENV !== 'staging' || !allowed) {
       return new Response(null, { status: 404 });
     }
