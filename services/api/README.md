@@ -59,3 +59,11 @@ The queue wakes after commit. A minute job removes expired records and retries p
 ### Staging delivery maintenance
 
 Apply migration 014 for driver offer replacement. The worker uses the internal Supabase PostgreSQL connection and switches to service_role within each transaction to call the queue functions. This avoids dependence on the REST schema cache. The staging sender certificate registered on 18 December 2026 expires on 18 March 2027. Rotate the certificate and worker secret before that date and verify a background booking after rotation.
+
+## Google Maps staging
+
+Migration 015 limits Routes Essentials and Geocoding independently to 250 attempted requests per Pacific billing day (at most 7,750 per service per month). The quota reservation commits before an external request even when a later fare quote fails. Admin shows attempted usage. Google billing reports remain authoritative.
+
+Activation requires a Google Maps billing project with verified remaining free allowances and restricted API keys. Restrict the Android keys to the respective staging package and signing SHA-1, the Admin Embed key to the staging Admin origin, and each server key to its single API. Configure Google-side quotas where supported, and budget alerts. Use a dedicated billing allocation or account for this deployment because other projects on the same billing account can consume the same monthly allowances.
+
+Set GOOGLE_ROUTES_KEY and GOOGLE_GEOCODING_KEY on the staging API only after verifying these limits. Set VITE_GOOGLE_EMBED_KEY on staging Admin and YAMU_STAGING_ANDROID_MAPS_KEY in each mobile repository. Build with an apk-staging-maps-* tag after the keys are ready. Without a key, existing map bookings retain labeled straight-line fares and mobile builds retain the existing map experience. With a Routes key, a failed or exhausted road quote returns an error and preset fares remain available. Address search is explicit, and standard Android maps and Admin Embed use their free SKUs. Verify actual provider requests and device maps before distribution. 

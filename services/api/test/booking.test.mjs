@@ -312,6 +312,23 @@ test('simultaneous requests do not double-offer a single nearby driver', async (
   await call('dispatcher', mode, { routeId, enabled: false });
 });
 
+test('maps usage is dispatcher-only and concurrent quota reservations cannot exceed the limit', async()=>{
+  const path='/v1/admin/google-maps-usage';
+  assert.equal((await call('rider',path)).status,403);
+  assert.equal((await call('staffWithoutMfa',path)).status,403);
+  await db.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',249)");
+  const connections=Array.from({length:4},()=>new pg.Client({connectionString:database}));
+  await Promise.all(connections.map(c=>c.connect()));
+  try {
+    const results=await Promise.all(connections.map(c=>c.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',1) ON CONFLICT(day,service) DO UPDATE SET requests=yamu.google_maps_usage.requests+1 WHERE yamu.google_maps_usage.requests<250 RETURNING requests")));
+    assert.equal(results.filter(r=>r.rowCount===1).length,1);
+    const usage=(await call('dispatcher',path)).body;
+    assert.equal(usage.today,250);
+    assert.equal(usage.geocoding.today,0);
+    assert.equal(usage.monthlyLimit,7750);
+  } finally { await Promise.all(connections.map(c=>c.end())); }
+});
+
 test('map pricing checks area, role, distance, frozen rates and selected pickup matching', async () => {
   const settings = '/v1/admin/map-settings';
   const tariff = {routeId, enabled:true, radiusKm:15, baseLkr:200, kmLkr:92};

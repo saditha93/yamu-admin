@@ -1,7 +1,7 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 
 const documentPath = /^admin\/verifications\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/(licence|registration|insurance)$/;
-const reads = new Set(['admin/schedules','admin/places', 'admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
+const reads = new Set(['admin/google-maps-usage','admin/schedules','admin/places', 'admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
 const offer = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/offers$/i;
 
 export default {

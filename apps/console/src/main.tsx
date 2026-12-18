@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -146,6 +146,7 @@ type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: 
 type MapRate = { id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
 
 function MapRates({ auth }: { auth: SupabaseClient }) {
+  const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;geocoding:{today:number;month:number;enabled:boolean}}>();
   const [rates, setRates] = useState<MapRate[]>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -153,6 +154,7 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     setBusy(true);
     setMessage('');
     try {
+      setUsage(await call(auth,'admin/google-maps-usage'));
       setRates(await call<MapRate[]>(auth, 'admin/map-settings', change));
       if (change) setMessage('Saved. New quotes use these settings.');
     } catch { setMessage('Unable to confirm map settings. Refresh before editing.'); setRates(undefined); }
@@ -160,7 +162,9 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
   }
   return <details className="surface matching" onToggle={e=>{if(e.currentTarget.open && !busy) void load();}}>
     <summary>Map bookings and fares</summary>
-    <p>Both pins must be inside the radius around the pickup. The cash fare uses straight-line distance. Preset fares stay unchanged.</p>
+    <p>Both pins must be inside the radius around the pickup. Road-distance fares apply when Google Routes is enabled. Preset fares stay unchanged.</p>
+    {usage && <p>Google Routes {usage.enabled?'enabled':'disabled'} · {usage.today}/{usage.dailyLimit} requests today · {usage.month}/{usage.monthlyLimit} monthly maximum</p>}
+    {usage && <p>Address search {usage.geocoding.enabled?'enabled':'disabled'} · {usage.geocoding.today}/{usage.dailyLimit} today · {usage.geocoding.month}/{usage.monthlyLimit} monthly maximum</p>}
     {message && <p role="status">{message}</p>}
     {!rates && <button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh settings</button>}
     {rates?.length === 0 && <p>Configure pickup coordinates to add a service area.</p>}
@@ -318,7 +322,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
               <div><dt>Vehicle</dt><dd>{selected.pickupIdentity.colour} {selected.pickupIdentity.vehicle}</dd></div>
               <div><dt>Registration plate</dt><dd><strong>{selected.pickupIdentity.plate}</strong></dd></div>
             </dl>}
-            {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km straight-line · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
+            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/dir/?api=1&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude}>View route in Google Maps</a>}
+            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && import.meta.env.VITE_GOOGLE_EMBED_KEY && <iframe title="Google Maps ride route" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" style={{width:'100%',height:260,border:0}} src={'https://www.google.com/maps/embed/v1/directions?key='+encodeURIComponent(import.meta.env.VITE_GOOGLE_EMBED_KEY)+'&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude}/>}
+            {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km {selected.mapDetails.distanceSource==="road"?"by road":"straight-line"} · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?
               <section className="receipt">
                 <strong>Cash received</strong>

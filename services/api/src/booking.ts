@@ -1,3 +1,4 @@
+import { roadDistance, mapsUsage, addressSearch } from './google-maps.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
 import { price, type Pins, type Point, type Tariff } from './pricing.js';
@@ -160,8 +161,25 @@ export class Booking {
        ORDER BY pickup,dropoff LIMIT 100`)).rows;
   }
 
+  async searchAddress(actor:Actor,address:string) {
+    this.requireRole(actor,'rider');
+    return addressSearch(this.db,address);
+  }
+
+  async googleUsage(actor:Actor) {
+    this.requireRole(actor,'dispatcher');
+    return mapsUsage(this.db);
+  }
+
   async mapQuote(actor: Actor, input: Pins & { routeId: string }) {
     this.requireRole(actor, 'rider');
+    const initial = (await this.db.pool.query(
+      `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
+          km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
+          WHERE id=$1 AND enabled AND map_enabled`,[input.routeId])).rows[0];
+    if (!initial) throw new ConflictException('Map bookings are unavailable for this area.');
+    price(initial,input,initial);
+    const road = await roadDistance(this.db,input);
     return this.db.transaction(async client => {
       const routes = await client.query(
         `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
@@ -169,7 +187,10 @@ export class Booking {
           WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
       const area = routes.rows[0];
       if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
-      const breakdown = price(area, input, area);
+      const baseline = price(area, input, area);
+      const breakdown = road ? {...baseline,...road,distanceSource:'road',
+        fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)} :
+        {...baseline,distanceSource:'straight-line'};
       const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
       const details = { pickup:input.pickup, dropoff:input.dropoff, ...breakdown };
       const result = await client.query(
