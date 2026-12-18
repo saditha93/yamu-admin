@@ -55,3 +55,7 @@ Migration 013 creates the private device registry and queue. Apply scripts/stagi
 5. Test a short offer with Driver in the background and a recent GPS fix, then acceptance, arrival, completion, cancellation and scheduled failure with Rider in the background. Tapping a notification opens the app with its normal access checks. Check offline sign-out, revoked notification permission and account changes before rollout.
 
 The queue wakes after commit. A minute job removes expired records and retries pending messages. Offer TTL is capped by its original expiry. A transient error can outlast the offer. Always fetch authoritative state on opening. Notifications do not extend Driver GPS availability, and delivery is best effort. Up to five device bindings per account expire after 30 days without refresh. No iOS delivery is configured.
+
+### Staging delivery maintenance
+
+Apply migration 014 for driver offer replacement. The worker uses the internal Supabase PostgreSQL connection and switches to service_role within each transaction to call the queue functions. This avoids dependence on the REST schema cache. The staging sender certificate registered on 18 December 2026 expires on 18 March 2027. Rotate the certificate and worker secret before that date and verify a background booking after rotation.

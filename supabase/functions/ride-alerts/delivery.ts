@@ -8,6 +8,9 @@ export type Job = {
   group_id: string;
 };
 const messages: Record<string, string> = {
+  driver_assigned: "Ride accepted. Open Driver for pickup details.",
+  driver_completed: "Ride finished. Your earnings have been updated.",
+  offer_closed: "This ride offer is no longer available.",
   offer: "New ride offer. Open Driver to respond.",
   searching: "Looking for a driver for your scheduled pickup.",
   reservation_changed:

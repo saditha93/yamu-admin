@@ -635,7 +635,9 @@ test('offer, assignment, arrival and cancellation pushes respect leases, stale s
     await offer('driver2');
     await call('driver','/v1/offers/'+first.id+'/accept',{});
     const assigned=(await db.query(claim)).rows;
-    assert.deepEqual(assigned.map(j=>[j.kind,j.token]),[['assigned',tokens.rider]]);
+    assert.deepEqual(assigned.map(j=>[j.kind,j.token]).sort(),[
+      ['assigned',tokens.rider],['driver_assigned',tokens.driver],['offer_closed',tokens.driver2]
+    ]);
     await call('driver','/v1/trips/'+ride+'/arrive',{});
     assert.deepEqual((await db.query(claim)).rows.map(j=>j.kind),['arrived']);
     await call('rider','/v1/trips/'+ride+'/cancel',{});

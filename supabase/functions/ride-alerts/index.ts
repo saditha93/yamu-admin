@@ -1,24 +1,15 @@
+import postgres from "npm:postgres@3.4.7";
 import { authorize, deliver, type Job } from "./delivery.ts";
 const origin = Deno.env.get("SUPABASE_URL");
-const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+const db = postgres(Deno.env.get("SUPABASE_DB_URL")!, {
+  prepare: false,
+  max: 1,
+  idle_timeout: 10,
+  connect_timeout: 5,
+});
 const wake = Deno.env.get("PUSH_WAKE_SECRET");
 const account = Deno.env.get("FCM_SERVICE_ACCOUNT");
 let cached: { token: string; until: number } | undefined;
-async function rpc(name: string, params: object) {
-  if (!service) throw Error("Missing service key");
-  const res = await fetch(origin + "/rest/v1/rpc/yamu_" + name, {
-    method: "POST",
-    headers: {
-      apikey: service,
-      Authorization: "Bearer " + service,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(params),
-    signal: AbortSignal.timeout(4000),
-  });
-  if (!res.ok) throw Error("Push database operation failed");
-  return res.status === 204 ? null : await res.json();
-}
 Deno.serve(async (request) => {
   if (
     request.method !== "POST" || !wake ||
@@ -27,10 +18,12 @@ Deno.serve(async (request) => {
     return new Response(null, { status: 401 });
   }
   if (origin !== "https://onbmbkmoukooltyaiarv.supabase.co" || !account) {
-    return new Response(null, { status: 503 });
+    return Response.json({ stage: "configuration" }, { status: 503 });
   }
+  let stage = "credentials";
   try {
     const credentials = JSON.parse(account);
+    stage = "authorization";
     if (!cached || cached.until < Date.now()) {
       cached = {
         token: await authorize(credentials),
@@ -38,14 +31,19 @@ Deno.serve(async (request) => {
       };
     }
     const token = cached.token;
-    const jobs: Job[] = await rpc("claim_push", {});
+    stage = "queue";
+    const jobs = await db.begin(async (sql) => {
+      await sql`SET LOCAL ROLE service_role`;
+      return await sql<
+        Job[]
+      >`SELECT job_id,attempt,token,kind,role,expires::text,group_id FROM public.yamu_claim_push()`;
+    });
     const outcomes = await Promise.allSettled(jobs.map(async (job) => {
       const outcome = await deliver(job, credentials.project_id, token);
       if (outcome === "retry") throw Error("Retry delivery");
-      await rpc("finish_push", {
-        job: job.job_id,
-        lease: job.attempt,
-        outcome,
+      await db.begin(async (sql) => {
+        await sql`SET LOCAL ROLE service_role`;
+        await sql`SELECT public.yamu_finish_push(${job.job_id},${job.attempt},${outcome})`;
       });
       return outcome;
     }));
@@ -54,7 +52,11 @@ Deno.serve(async (request) => {
     return Response.json({ claimed: jobs.length, failed }, {
       status: failed ? 503 : 200,
     });
-  } catch {
-    return new Response(null, { status: 503 });
+  } catch (error) {
+    if (
+      error instanceof postgres.PostgresError &&
+      /^[A-Z0-9]{5}$/.test(error.code)
+    ) stage += " " + error.code;
+    return Response.json({ stage }, { status: 503 });
   }
 });
