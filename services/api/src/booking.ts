@@ -270,7 +270,7 @@ export class Booking {
         seconds=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.seconds END,
         calculated_at=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.calculated_at END
       WHERE yamu.trip_eta.phase<>EXCLUDED.phase OR yamu.trip_eta.attempted_at<now()-interval '3 minutes'
-      RETURNING attempted_at`,[id,phase]);
+      RETURNING attempted_at::text AS attempted_at`,[id,phase]);
     if(claim.rowCount){
       try {
         const seconds=await trafficDuration(this.db,{pickup:trip.position,dropoff:phase==='assigned'?trip.map_details.pickup:trip.map_details.dropoff});
