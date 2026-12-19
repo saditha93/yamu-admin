@@ -1,3 +1,4 @@
+import {TripSharing} from './TripSharing';
 import { Schedules } from './Schedules';
 import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
@@ -331,6 +332,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
             {selected.mapDetails?.pickup && selected.mapDetails.dropoff && import.meta.env.VITE_GOOGLE_EMBED_KEY && <iframe title="Google Maps ride route" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" style={{width:'100%',height:260,border:0}} src={'https://www.google.com/maps/embed/v1/directions?key='+encodeURIComponent(import.meta.env.VITE_GOOGLE_EMBED_KEY)+'&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude+(selected.mapDetails.stops?.length?'&waypoints='+encodeURIComponent(selected.mapDetails.stops.map(p=>p.latitude+','+p.longitude).join('|')):'')}/>}
             {selected.mapDetails?.stops?.map((stop,i)=><p key={i}>Stop {i+1} · {stop.latitude.toFixed(5)}, {stop.longitude.toFixed(5)}{i<(selected.completedStops??0)?' · Completed':''}</p>)}
             {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km {selected.mapDetails.distanceSource==="road"?"by road":"straight-line"} · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
+            {['assigned','arrived','in_progress'].includes(selected.status) && <TripSharing key={selected.id} id={selected.id} request={(path,body)=>call(auth,path,body)}/>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?
               <section className="receipt">
                 <strong>Cash received</strong>

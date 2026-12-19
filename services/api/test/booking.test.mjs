@@ -159,6 +159,46 @@ test('restricts GPS to the assigned driver and rider, rejecting invalid or outda
   assert.equal((await call('rider', '/v1/trips/active')).body.trip.driverLocation.longitude, fix.longitude);
 });
 
+test('trip sharing is private, revocable, expiring and closed when the ride ends', async () => {
+  const path = '/v1/trips/'+trip+'/sharing';
+  const view = token => call(null,'/v1/public/trip-share',{token});
+  assert.equal((await call('rider2',path,{action:'create'})).status,404);
+  assert.equal((await call(null,path,{action:'create'})).status,401);
+  const first=await call('rider',path,{action:'create'});
+  assert.equal(first.status,200);
+  const token=first.body.token;
+  assert.match(token,/^[A-Za-z0-9_-]{43}$/);
+  const snapshot=await view(token);
+  assert.equal(snapshot.status,200);
+  assert.equal(snapshot.body.status,'arrived');
+  assert.ok(snapshot.body.position);
+  assert.deepEqual(Object.keys(snapshot.body).sort(),['completedStops','dropoff','expiresAt','pickup','position','status','vehicle']);
+  assert.equal((await call('rider',path)).body.active,true);
+  assert.equal((await call('rider2',path)).status,404);
+  const next=(await call('rider',path,{action:'create'})).body.token;
+  assert.equal((await view(token)).status,404);
+  assert.equal((await view(next)).status,200);
+  const driverToken=(await call(winner,path,{action:'create'})).body.token;
+  assert.equal((await view(driverToken)).status,200);
+  await db.query("UPDATE yamu.trip_locations SET captured_at=now()-interval '31 seconds' WHERE trip_id=$1",[trip]);
+  assert.equal((await view(next)).body.position,null);
+  await call('rider',path,{action:'revoke'});
+  assert.equal((await view(next)).status,404);
+  assert.equal((await view(driverToken)).status,200);
+  const adminPath='/v1/admin/trips/'+trip+'/sharing';
+  assert.equal((await call('rider',adminPath)).status,403);
+  assert.equal((await call('staffWithoutMfa',adminPath)).status,403);
+  assert.equal((await call('dispatcher',adminPath)).body.shares.length,1);
+  assert.equal((await call('dispatcher',adminPath,{})).status,200);
+  assert.equal((await view(driverToken)).status,404);
+  const expired=(await call('rider',path,{action:'create'})).body.token;
+  await db.query("UPDATE yamu.trip_shares SET expires_at=now()-interval '1 second' WHERE trip_id=$1",[trip]);
+  assert.equal((await view(expired)).status,404);
+  const final=(await call('rider',path,{action:'create'})).body.token;
+  assert.equal((await view(final)).status,200);
+  globalThis.closedShare=final;
+});
+
 test('validates PIN, persists attempts and records a single cash receipt on retries', async () => {
   const wrong = pin === '0000' ? '1111' : '0000';
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin: wrong })).status, 409);
@@ -174,6 +214,11 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   const list = (await call('dispatcher', '/v1/admin/trips')).body;
   assert.equal(list.find(item => item.id === trip).fareMinor, 175000);
   assert.ok(list.find(item => item.id === trip).cashRecordedAt);
+});
+
+test('completed rides invalidate public shares and cannot create new links',async()=>{
+  assert.equal((await call(null,'/v1/public/trip-share',{token:globalThis.closedShare})).status,404);
+  assert.equal((await call('rider','/v1/trips/'+trip+'/sharing',{action:'create'})).status,404);
 });
 
 test('shows the same cash receipt only to the ride participants', async () => {
