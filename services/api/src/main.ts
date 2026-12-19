@@ -1,3 +1,4 @@
+import {SafetyController} from './safety.js';
 import { SharingController, SharedTripController } from './sharing.js';
 import { PushController } from './push.js';
 import { ScheduleController } from './schedules.js';
@@ -215,7 +216,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

@@ -199,6 +199,47 @@ test('trip sharing is private, revocable, expiring and closed when the ride ends
   globalThis.closedShare=final;
 });
 
+test('trusted contacts are private, validated, editable and capped for both roles',async()=>{
+  const path='/v1/safety/contacts';
+  const save={action:'save',name:'Test contact',phone:'+94700000001'};
+  const rider=await call('rider',path,save);assert.equal(rider.status,200);const id=rider.body[0].id;
+  assert.deepEqual((await call(winner,path)).body,[]);
+  assert.equal((await call('dispatcher',path)).status,403);
+  assert.equal((await call('rider2',path,{...save,id})).status,409);
+  assert.equal((await call('rider',path,save)).status,409);
+  assert.equal((await call('rider',path,{...save,phone:'abc'})).status,400);
+  const changed=await call('rider',path,{...save,id,name:'Updated'});assert.equal(changed.body[0].name,'Updated');
+  assert.equal((await call(winner,path,save)).status,200);
+  await call('rider2',path,{action:'remove',id});assert.equal((await call('rider',path)).body.length,1);
+  for(let i=2;i<=5;i++)assert.equal((await call('rider',path,{...save,phone:'+9470000000'+i})).status,200);
+  assert.equal((await call('rider',path,{...save,phone:'+94700000006'})).status,409);
+  assert.equal((await call('rider',path,{action:'remove',id})).body.length,4);
+});
+
+test('SOS is idempotent, records current trip and GPS, and requires MFA dispatcher ownership',async()=>{
+  const path='/v1/safety/incident',admin='/v1/admin/safety';
+  const data={requestId:randomUUID(),category:'Unsafe situation',location:{latitude:6.9,longitude:80.1,capturedAt:Date.now()}};
+  const [one,two]=await Promise.all([call('rider',path,data),call('rider',path,data)]);
+  assert.equal(one.status,200);assert.equal(one.body.id,two.body.id);assert.equal(one.body.tripId,trip);
+  assert.equal((await call('rider',path,{...data,requestId:randomUUID()})).body.id,one.body.id);
+  assert.equal((await call('rider2',path)).body.incident,null);
+  assert.equal((await call(null,path,data)).status,401);
+  assert.equal((await call('dispatcher',path,data)).status,403);
+  const driver=await call(winner,path,{...data,requestId:randomUUID(),location:{...data.location,capturedAt:Date.now()-60000}});assert.equal(driver.status,200);assert.equal(driver.body.tripId,trip);
+  assert.equal((await call('staffWithoutMfa',admin)).status,403);assert.equal((await call('rider',admin)).status,403);
+  const queue=(await call('dispatcher',admin)).body.incidents;
+  assert.equal(queue.find(i=>i.id===one.body.id).location.latitude,6.9);assert.equal(queue.find(i=>i.id===driver.body.id).location,null);
+  assert.equal((await call('dispatcher',admin,{action:'resolve',id:one.body.id,resolution:'Test'})).status,409);
+  const claimed=await Promise.all(['dispatcher','dispatcher2'].map(role=>call(role,admin,{action:'acknowledge',id:one.body.id})));assert.deepEqual(claimed.map(r=>r.status).sort(),[200,409]);
+  const owner=claimed[0].status===200?'dispatcher':'dispatcher2',other=owner==='dispatcher'?'dispatcher2':'dispatcher';
+  assert.ok((await call('rider',path)).body.incident.acknowledgedAt);
+  assert.equal((await call(other,admin,{action:'resolve',id:one.body.id,resolution:'Test'})).status,409);
+  assert.equal((await call(owner,admin,{action:'resolve',id:one.body.id,resolution:'Staging test resolved'})).status,200);
+  assert.ok((await call('rider',path)).body.incident.resolvedAt);
+  assert.equal((await call('rider',path,data)).body.id,one.body.id);
+  await call('dispatcher',admin,{action:'acknowledge',id:driver.body.id});await call('dispatcher',admin,{action:'resolve',id:driver.body.id,resolution:'Staging driver test resolved'});
+});
+
 test('validates PIN, persists attempts and records a single cash receipt on retries', async () => {
   const wrong = pin === '0000' ? '1111' : '0000';
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin: wrong })).status, 409);

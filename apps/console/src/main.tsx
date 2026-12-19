@@ -1,3 +1,4 @@
+import {Safety} from './Safety';
 import {TripSharing} from './TripSharing';
 import { Schedules } from './Schedules';
 import { PlaceSettings } from './PlaceSettings';
@@ -296,6 +297,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <details className="surface matching"><summary>Driver availability</summary>
         {(data?.drivers??[]).map(d=><p key={d.id}>{d.displayName} · {d.online?'Online':d.available?'Manual dispatch only':'Offline or on trip'}</p>)}
       </details>
+      <Safety request={(path,body)=>call(auth,path,body)} />
       <Schedules request={(path,body)=>call(auth,path,body)} />
       <Support request={(path, body) => call(auth, path, body)} />
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
