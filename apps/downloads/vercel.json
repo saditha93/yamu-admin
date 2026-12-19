@@ -3,6 +3,10 @@
   "outputDirectory": "public",
   "rewrites": [
     {
+      "source": "/share",
+      "destination": "/share/index.html"
+    },
+    {
       "source": "/driver.apk",
       "destination": "/api/apps?download=driver"
     },

@@ -1,1 +1,1 @@
-{"name":"yamu-test-downloads","private":true,"type":"module","engines":{"node":"24.x"},"dependencies":{"@vercel/blob":"2.9.0","jose":"6.3.1"},"devDependencies":{"qrcode":"1.5.4"}}
+{"name":"yamu-test-downloads","private":true,"type":"module","engines":{"node":"24.x"},"dependencies":{"@vercel/blob":"2.9.0","@vercel/oidc":"^6.0.0","jose":"6.3.1"},"devDependencies":{"qrcode":"1.5.4"}}
