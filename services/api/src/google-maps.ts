@@ -27,7 +27,7 @@ export async function roadDistance(db: Database, pins: Pins) {
     const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes',{
       method:'POST',headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,
         'X-Goog-FieldMask':'routes.distanceMeters,routes.duration'},
-      body:JSON.stringify({origin:point(pins.pickup),destination:point(pins.dropoff),travelMode:'DRIVE',
+      body:JSON.stringify({origin:point(pins.pickup),destination:point(pins.dropoff),intermediates:(pins.stops??[]).map(point),travelMode:'DRIVE',
         routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false}),
       signal:AbortSignal.timeout(3500),redirect:'error'
     });
@@ -74,7 +74,7 @@ export async function trafficDuration(db:Database,pins:Pins) {
   const response=await fetch('https://routes.googleapis.com/directions/v2:computeRoutes',{
     method:'POST',headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,
       'X-Goog-FieldMask':'routes.duration'},
-    body:JSON.stringify({origin:point(pins.pickup),destination:point(pins.dropoff),travelMode:'DRIVE',
+    body:JSON.stringify({origin:point(pins.pickup),destination:point(pins.dropoff),intermediates:(pins.stops??[]).map(point),travelMode:'DRIVE',
       routingPreference:'TRAFFIC_AWARE',computeAlternativeRoutes:false}),
     signal:AbortSignal.timeout(3500),redirect:'error'
   });

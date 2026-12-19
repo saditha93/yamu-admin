@@ -11,11 +11,11 @@ const control = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('cancel'),id:z.uuid(),reason:z.string().trim().min(3).max(120)}),
   z.strictObject({action:z.literal('dispatch'),id:z.uuid()}),
 ]);
-const details = `SELECT s.id,s.pickup_at AS "pickupAt",q.pickup,q.dropoff,q.fare_minor AS "fareMinor",
+const details = `SELECT s.id,s.pickup_at AS "pickupAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,coalesce(rev.fare_minor,q.fare_minor) AS "fareMinor",
   coalesce(t.status,s.status) AS status,coalesce(t.cancellation_reason,s.reason) AS reason,
   s.pickup_at BETWEEN now() AND now()+interval '5 minutes' AS due,s.trip_id AS "tripId"
   FROM yamu.scheduled_rides s JOIN yamu.quotes q ON q.id=s.quote_id
-  LEFT JOIN yamu.trips t ON t.id=s.trip_id`;
+  LEFT JOIN yamu.trips t ON t.id=s.trip_id LEFT JOIN yamu.route_revisions rev ON rev.id=t.route_revision_id`;
 
 @Controller('v1')
 @UseGuards(AccountGuard)

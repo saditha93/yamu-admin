@@ -14,7 +14,7 @@ type Trip = {
   pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   cancellation_reason: string | null;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
-  map_details: Pins | null;
+  map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
   updated_at: Date; cash_recorded_at: Date | null;
@@ -39,10 +39,11 @@ const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() 
 const scheduleWindow = `(SELECT json_build_object('leadMinutes',lead_minutes,'horizonDays',horizon_days,
   'serverTime',clock_timestamp()) FROM yamu.service_routes r WHERE r.id=quotes.route_id AND r.enabled
   AND r.auto_offer AND r.schedule_enabled) AS schedule`;
-const tripSelect = `SELECT t.*, sr.pickup_at, q.map_details, q.pickup, q.dropoff, q.fare_minor, c.recorded_at AS cash_recorded_at,
+const tripSelect = `SELECT t.*, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, coalesce(rev.fare_minor,q.fare_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
+  LEFT JOIN yamu.route_revisions rev ON rev.id=t.route_revision_id
   LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
   LEFT JOIN yamu.cash_receipts c ON c.trip_id = t.id
   LEFT JOIN yamu.trip_locations l ON l.trip_id = t.id
@@ -83,6 +84,7 @@ export class Booking {
       currency: 'LKR',
       status: trip.status,
       version: trip.version,
+      completedStops:trip.completed_stops,
       ...(trip.position && actor.id === trip.rider_id ? { driverLocation: trip.position } : {}),
       ...(trip.pickup_identity && (actor.id === trip.rider_id || actor.role === 'dispatcher')
         ? { pickupIdentity: trip.pickup_identity } : {}),
@@ -146,17 +148,17 @@ export class Booking {
     )).rows;
   }
 
-  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean }) {
+  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean }) {
     this.requireRole(actor, 'dispatcher');
     if (settings) {
       const result = await this.db.pool.query(
-        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5
+        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5,route_changes_enabled=coalesce($6,route_changes_enabled)
          WHERE id=$1 AND enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL`,
-        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm]);
+        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm,settings.routeChangesEnabled??null]);
       if (!result.rowCount) throw new ConflictException('Configure the service area center first.');
     }
     return (await this.db.pool.query(
-      `SELECT id,pickup,dropoff,map_enabled AS enabled,base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm"
+      `SELECT id,pickup,dropoff,map_enabled AS enabled,route_changes_enabled AS "routeChangesEnabled",base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm"
        FROM yamu.service_routes WHERE enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL
        ORDER BY pickup,dropoff LIMIT 100`)).rows;
   }
@@ -192,12 +194,12 @@ export class Booking {
         fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)} :
         {...baseline,distanceSource:'straight-line'};
       const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
-      const details = { pickup:input.pickup, dropoff:input.dropoff, ...breakdown };
+      const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
       const result = await client.query(
         `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details)
          VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,pickup,dropoff,${scheduleWindow},expires_at AS "expiresAt"`,
         [actor.id,input.routeId,label(input.pickup),label(input.dropoff),breakdown.fareMinor,details]);
-      return { ...result.rows[0], ...breakdown, currency:'LKR' };
+      return { ...result.rows[0], stops:input.stops??[], ...breakdown, currency:'LKR' };
     });
   }
 
@@ -258,6 +260,65 @@ export class Booking {
     }
   }
 
+  async previewRoute(actor:Actor,id:string,input:{dropoff:Point;stops:Point[];version:number}) {
+    const result=await this.db.pool.query<Trip>(tripSelect+' WHERE t.id=$1 AND t.rider_id=$2',[id,actor.id]);
+    const trip=result.rows[0];
+    if(!trip || actor.role!=='rider')throw new NotFoundException('Ride not found.');
+    if(!trip.map_details || !['assigned','arrived','in_progress'].includes(trip.status) || trip.version!==input.version)
+      throw new ConflictException('Refresh the active map ride before changing the route.');
+    const details=trip.map_details;
+    const visited=(details.stops??[]).slice(0,trip.completed_stops);
+    if(input.stops.length<visited.length || visited.some((p,i)=>p.latitude!==input.stops[i].latitude || p.longitude!==input.stops[i].longitude))
+      throw new ConflictException('Keep completed stops in their original order.');
+    const area=(await this.db.pool.query(`SELECT r.pickup_lat AS latitude,r.pickup_lon AS longitude,r.radius_km AS "radiusKm"
+      FROM yamu.trips t JOIN yamu.quotes q ON q.id=t.quote_id JOIN yamu.service_routes r ON r.id=q.route_id
+      WHERE t.id=$1 AND r.enabled AND r.map_enabled AND r.route_changes_enabled`,[id])).rows[0];
+    if(!area)throw new ConflictException('Route changes are unavailable for this area.');
+    const pins={pickup:details.pickup,dropoff:input.dropoff,stops:input.stops};
+    price(area,pins,{...area,baseLkr:details.baseMinor/100,kmLkr:details.perKmMinor/100});
+    const road=await roadDistance(this.db,pins);
+    if(!road)throw new ConflictException('Road fare unavailable. Keep your current route.');
+    const fareMinor=details.baseMinor+Math.round(road.meters*details.perKmMinor/1000);
+    const revised={...details,...pins,...road,distanceSource:'road',fareMinor};
+    const saved=await this.db.pool.query(`INSERT INTO yamu.route_revisions(trip_id,actor_id,base_version,details,fare_minor,dropoff)
+      VALUES($1,$2,$3,$4,$5,$6) RETURNING id,expires_at AS "expiresAt"`,
+      [id,actor.id,trip.version,revised,fareMinor,input.dropoff.latitude.toFixed(5)+', '+input.dropoff.longitude.toFixed(5)]);
+    return {...saved.rows[0],fareMinor,previousFareMinor:trip.fare_minor,meters:road.meters,durationSeconds:road.durationSeconds};
+  }
+
+  async confirmRoute(actor:Actor,id:string,revision:string) {
+    return this.db.transaction(async client=>{
+      const trip=await this.get(id,client,true);
+      if(actor.role!=='rider'||trip.rider_id!==actor.id)throw new NotFoundException('Ride not found.');
+      if(trip.route_revision_id===revision)return this.snapshot(trip,actor);
+      if(!['assigned','arrived','in_progress'].includes(trip.status))throw new ConflictException('Ride is closed.');
+      const enabled=await client.query(`SELECT 1 FROM yamu.trips t JOIN yamu.quotes q ON q.id=t.quote_id
+        JOIN yamu.service_routes r ON r.id=q.route_id WHERE t.id=$1 AND r.enabled AND r.map_enabled AND r.route_changes_enabled FOR SHARE OF r`,[id]);
+      if(!enabled.rowCount)throw new ConflictException('Route changes are paused.');
+      const saved=await client.query(`UPDATE yamu.route_revisions SET applied_at=clock_timestamp()
+        WHERE id=$1 AND trip_id=$2 AND actor_id=$3 AND base_version=$4 AND applied_at IS NULL AND expires_at>now()
+        RETURNING id`,[revision,id,actor.id,trip.version]);
+      if(!saved.rowCount)throw new ConflictException('Route estimate expired or ride changed. Request another estimate.');
+      await client.query('UPDATE yamu.trips SET route_revision_id=$2,version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id,revision]);
+      await this.recordEvent(client,id,trip.version+1,actor.id,trip.status);
+      await client.query('DELETE FROM yamu.trip_eta WHERE trip_id=$1',[id]);
+      return this.snapshot(await this.get(id,client),actor);
+    });
+  }
+
+  async completeStop(actor:Actor,id:string,version:number) {
+    return this.db.transaction(async client=>{
+      const trip=await this.get(id,client,true);
+      if(actor.role!=='driver'||trip.driver_id!==actor.id)throw new NotFoundException('Ride not found.');
+      if(trip.status!=='in_progress'||trip.version!==version||trip.completed_stops>=(trip.map_details?.stops?.length??0))
+        throw new ConflictException('Refresh the ride before marking a stop.');
+      await client.query('UPDATE yamu.trips SET completed_stops=completed_stops+1,version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id]);
+      await this.recordEvent(client,id,trip.version+1,actor.id,trip.status);
+      await client.query('DELETE FROM yamu.trip_eta WHERE trip_id=$1',[id]);
+      return this.snapshot(await this.get(id,client),actor);
+    });
+  }
+
   async trafficEta(actor:Actor,id:string) {
     const result=await this.db.pool.query<Trip>(tripSelect+' WHERE t.id=$1 AND (t.rider_id=$2 OR t.driver_id=$2)',[id,actor.id]);
     const trip=result.rows[0];
@@ -265,21 +326,21 @@ export class Booking {
     if(!trip.position || !trip.map_details || !['assigned','in_progress'].includes(trip.status))return {eta:null};
     const phase=trip.status;
     // One attempt per ride and phase every three minutes across both mobile clients.
-    const claim=await this.db.pool.query(`INSERT INTO yamu.trip_eta(trip_id,phase) VALUES($1,$2)
-      ON CONFLICT(trip_id) DO UPDATE SET phase=EXCLUDED.phase,attempted_at=clock_timestamp(),
-        seconds=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.seconds END,
-        calculated_at=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.calculated_at END
-      WHERE yamu.trip_eta.phase<>EXCLUDED.phase OR yamu.trip_eta.attempted_at<now()-interval '3 minutes'
-      RETURNING attempted_at::text AS attempted_at`,[id,phase]);
+    const claim=await this.db.pool.query(`INSERT INTO yamu.trip_eta(trip_id,phase,route_version) VALUES($1,$2,$3)
+      ON CONFLICT(trip_id) DO UPDATE SET phase=EXCLUDED.phase,route_version=EXCLUDED.route_version,attempted_at=clock_timestamp(),
+        seconds=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase AND yamu.trip_eta.route_version=EXCLUDED.route_version THEN yamu.trip_eta.seconds END,
+        calculated_at=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase AND yamu.trip_eta.route_version=EXCLUDED.route_version THEN yamu.trip_eta.calculated_at END
+      WHERE yamu.trip_eta.phase<>EXCLUDED.phase OR yamu.trip_eta.route_version<>EXCLUDED.route_version OR yamu.trip_eta.attempted_at<now()-interval '3 minutes'
+      RETURNING attempted_at::text AS attempted_at`,[id,phase,trip.version]);
     if(claim.rowCount){
       try {
-        const seconds=await trafficDuration(this.db,{pickup:trip.position,dropoff:phase==='assigned'?trip.map_details.pickup:trip.map_details.dropoff});
+        const seconds=await trafficDuration(this.db,{pickup:trip.position,dropoff:phase==='assigned'?trip.map_details.pickup:trip.map_details.dropoff,stops:phase==='in_progress'?trip.map_details.stops?.slice(trip.completed_stops):[]});
         if(seconds!==undefined)await this.db.pool.query(`UPDATE yamu.trip_eta SET seconds=$3,calculated_at=clock_timestamp()
           WHERE trip_id=$1 AND attempted_at=$2 AND phase=$4`,[id,claim.rows[0].attempted_at,seconds,phase]);
       } catch { /* ETA availability must never block the ride. */ }
     }
     const cached=await this.db.pool.query(`SELECT seconds,calculated_at AS "calculatedAt",phase
-      FROM yamu.trip_eta WHERE trip_id=$1 AND phase=$2 AND calculated_at>now()-interval '5 minutes'`,[id,phase]);
+      FROM yamu.trip_eta WHERE trip_id=$1 AND phase=$2 AND route_version=$3 AND calculated_at>now()-interval '5 minutes'`,[id,phase,trip.version]);
     return {eta:cached.rows[0]??null};
   }
 
@@ -629,6 +690,7 @@ export class Booking {
             return trip.failed_pin_attempts === 4 ? 'locked' : 'incorrect';
           }
         }
+        if(action==='complete' && trip.completed_stops<(trip.map_details?.stops?.length??0))throw new ConflictException('Complete the remaining stops first.');
         await this.setStatus(client, trip, actor, to);
         if (action === 'complete') {
           await client.query('INSERT INTO yamu.cash_receipts (trip_id,driver_id,fare_minor) VALUES ($1,$2,$3)', [trip.id, actor.id, trip.fare_minor]);

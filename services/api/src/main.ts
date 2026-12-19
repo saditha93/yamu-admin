@@ -53,7 +53,7 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const point = z.strictObject({ latitude:z.number().min(-90).max(90), longitude:z.number().min(-180).max(180) });
-    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), pickup:point, dropoff:point }),body));
+    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional() }),body));
   }
 
   @Get('admin/google-maps-usage')
@@ -68,7 +68,7 @@ class BookingController {
   @HttpCode(200)
   saveMapSettings(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     return this.booking.mapSettings(actor, validate(z.strictObject({
-      routeId:z.uuid(), enabled:z.boolean(), baseLkr:z.int().min(0).max(10000),
+      routeId:z.uuid(), enabled:z.boolean(), routeChangesEnabled:z.boolean().optional(), baseLkr:z.int().min(0).max(10000),
       kmLkr:z.int().min(1).max(10000), radiusKm:z.int().min(1).max(100),
     }),body));
   }
@@ -179,6 +179,24 @@ class BookingController {
       capturedAt: z.number().int().positive().max(8640000000000000),
     }), body);
     return this.booking.location(actor, validate(z.uuid(), id), point);
+  }
+
+  @Post('trips/:id/route-preview')
+  routePreview(@Req() {actor}:ActorRequest,@Param('id') id:string,@Body() body:unknown){
+    const point=z.strictObject({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)});
+    return this.booking.previewRoute(actor,validate(z.uuid(),id),validate(z.strictObject({
+      dropoff:point,stops:z.array(point).max(3),version:z.int().positive()
+    }),body));
+  }
+  @Post('trips/:id/route-confirm')
+  @HttpCode(200)
+  routeConfirm(@Req() {actor}:ActorRequest,@Param('id') id:string,@Body() body:unknown){
+    return this.booking.confirmRoute(actor,validate(z.uuid(),id),validate(z.strictObject({revision:z.uuid()}),body).revision);
+  }
+  @Post('trips/:id/stop-complete')
+  @HttpCode(200)
+  stopComplete(@Req() {actor}:ActorRequest,@Param('id') id:string,@Body() body:unknown){
+    return this.booking.completeStop(actor,validate(z.uuid(),id),validate(z.strictObject({version:z.int().positive()}),body).version);
   }
 
   @Post('trips/:id/:action')

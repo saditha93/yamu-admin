@@ -34,11 +34,11 @@ export class FeedbackController {
     const before = parse(z.uuid().optional(),cursor);
     const owner = actor.role==='driver' ? 'driver_id' : 'rider_id';
     const result = await this.db.pool.query(`
-      SELECT t.id,t.status,t.updated_at AS "endedAt",q.pickup,q.dropoff,c.fare_minor AS "fareMinor",
+      SELECT t.id,t.status,t.updated_at AS "endedAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,c.fare_minor AS "fareMinor",
         c.recorded_at AS "cashRecordedAt",CASE WHEN t.rider_id=$1 THEN t.cancellation_reason END AS "cancellationReason",
         CASE WHEN t.rider_id=$1 AND v.stars IS NOT NULL THEN json_build_object('stars',v.stars,'comment',v.comment) END AS review,
         CASE WHEN s.id IS NOT NULL THEN json_build_object('category',s.category,'status',${caseState},'reply',s.reply) END AS issue
-      FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id=q.id
+      FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id=q.id LEFT JOIN yamu.route_revisions rev ON rev.id=t.route_revision_id
       LEFT JOIN yamu.cash_receipts c ON c.trip_id=t.id
       LEFT JOIN yamu.reviews v ON v.trip_id=t.id AND t.rider_id=$1
       LEFT JOIN yamu.support_cases s ON s.trip_id=t.id AND s.reporter=$1

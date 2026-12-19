@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { id: string; displayName: string; available: boolean; online?:boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -143,7 +143,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
 
 type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: boolean; enabled: boolean };
 
-type MapRate = { id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
+type MapRate = { routeChangesEnabled?:boolean; id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
 
 function MapRates({ auth }: { auth: SupabaseClient }) {
   const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;traffic:{today:number;month:number;dailyLimit:number;monthlyLimit:number};geocoding:{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number}}>();
@@ -172,11 +172,12 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     {rates?.map(rate=><form className="map-rate" key={JSON.stringify(rate)} onSubmit={event=>{
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
-      void load({ routeId:rate.id, enabled:fields.has('enabled'), baseLkr:Number(fields.get('base')),
+      void load({ routeId:rate.id, enabled:fields.has('enabled'),routeChangesEnabled:fields.has('routeChangesEnabled'), baseLkr:Number(fields.get('base')),
         kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')) });
     }}>
       <strong>{rate.pickup} → {rate.dropoff}</strong>
       <label><input type="checkbox" name="enabled" defaultChecked={rate.enabled} /> Allow map bookings</label>
+      <label><input type="checkbox" name="routeChangesEnabled" defaultChecked={rate.routeChangesEnabled??true}/> Allow active route changes</label>
       <label>Radius (km)<input type="number" required min="1" max="100" name="radius" defaultValue={rate.radiusKm}/></label>
       <label>Base (LKR)<input type="number" required min="0" max="10000" name="base" defaultValue={rate.baseLkr}/></label>
       <label>Per km (LKR)<input type="number" required min="1" max="10000" name="km" defaultValue={rate.kmLkr}/></label>
@@ -326,8 +327,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
               <div><dt>Vehicle</dt><dd>{selected.pickupIdentity.colour} {selected.pickupIdentity.vehicle}</dd></div>
               <div><dt>Registration plate</dt><dd><strong>{selected.pickupIdentity.plate}</strong></dd></div>
             </dl>}
-            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/dir/?api=1&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude}>View route in Google Maps</a>}
-            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && import.meta.env.VITE_GOOGLE_EMBED_KEY && <iframe title="Google Maps ride route" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" style={{width:'100%',height:260,border:0}} src={'https://www.google.com/maps/embed/v1/directions?key='+encodeURIComponent(import.meta.env.VITE_GOOGLE_EMBED_KEY)+'&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude}/>}
+            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/dir/?api=1&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude+(selected.mapDetails.stops?.length?'&waypoints='+encodeURIComponent(selected.mapDetails.stops.map(p=>p.latitude+','+p.longitude).join('|')):'')}>View route in Google Maps</a>}
+            {selected.mapDetails?.pickup && selected.mapDetails.dropoff && import.meta.env.VITE_GOOGLE_EMBED_KEY && <iframe title="Google Maps ride route" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" style={{width:'100%',height:260,border:0}} src={'https://www.google.com/maps/embed/v1/directions?key='+encodeURIComponent(import.meta.env.VITE_GOOGLE_EMBED_KEY)+'&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude+(selected.mapDetails.stops?.length?'&waypoints='+encodeURIComponent(selected.mapDetails.stops.map(p=>p.latitude+','+p.longitude).join('|')):'')}/>}
+            {selected.mapDetails?.stops?.map((stop,i)=><p key={i}>Stop {i+1} · {stop.latitude.toFixed(5)}, {stop.longitude.toFixed(5)}{i<(selected.completedStops??0)?' · Completed':''}</p>)}
             {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km {selected.mapDetails.distanceSource==="road"?"by road":"straight-line"} · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?
               <section className="receipt">

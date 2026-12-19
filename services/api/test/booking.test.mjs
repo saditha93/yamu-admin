@@ -366,6 +366,41 @@ test('map pricing checks area, role, distance, frozen rates and selected pickup 
   assert.equal((await call('rider','/v1/trips',{quoteId:pending.body.id})).status,409);
 });
 
+test('ordered stops, completed-stop gates and route revision ownership/version checks',async()=>{
+  const tariff={routeId,enabled:true,radiusKm:15,baseLkr:200,kmLkr:92};
+  await call('dispatcher','/v1/admin/map-settings',tariff);
+  const pickup={latitude:7,longitude:81},stop={latitude:7.01,longitude:81},dropoff={latitude:7.02,longitude:81};
+  const pins={routeId,pickup,dropoff,stops:[stop]};
+  assert.equal((await call('rider','/v1/map-quotes',{...pins,stops:[pickup]})).status,400);
+  const quote=(await call('rider','/v1/map-quotes',pins)).body;
+  const trip=(await call('rider','/v1/trips',{quoteId:quote.id})).body;
+  const path='/v1/trips/'+trip.id;
+  assert.deepEqual(trip.mapDetails.stops,[stop]);
+  const offer=(await call('dispatcher','/v1/admin/trips/'+trip.id+'/offers',{driverId:ids.driver})).body;
+  const assigned=(await call('driver','/v1/offers/'+offer.id+'/accept',{})).body;
+  const revision=randomUUID();
+  const revised={...trip.mapDetails,dropoff:{latitude:7.03,longitude:81},meters:3336,fareMinor:50691};
+  await db.query("INSERT INTO yamu.route_revisions(id,trip_id,actor_id,base_version,details,fare_minor,dropoff) VALUES($1,$2,$3,$4,$5,$6,$7)",[revision,trip.id,ids.rider,assigned.version,revised,50691,'7.03000, 81.00000']);
+  assert.equal((await call('rider2',path+'/route-confirm',{revision})).status,404);
+  const changes=await Promise.all([call('rider',path+'/route-confirm',{revision}),call('rider',path+'/route-confirm',{revision})]);
+  assert.deepEqual(changes.map(x=>x.status),[200,200]);
+  assert.equal(changes[0].body.version,changes[1].body.version);
+  assert.equal((await call('driver',path)).body.fareMinor,50691);
+  await call('driver',path+'/arrive',{});
+  const pin=(await call('rider',path)).body.pickupPin;
+  const started=(await call('driver',path+'/start',{pin})).body;
+  assert.equal((await call('driver',path+'/complete',{})).status,409);
+  assert.equal((await call('driver',path+'/stop-complete',{version:started.version-1})).status,409);
+  const completion=await call('driver',path+'/stop-complete',{version:started.version});
+  assert.equal(completion.body.completedStops,1);
+  const invalid=await call('rider',path+'/route-preview',{version:completion.body.version,dropoff,stops:[]});
+  assert.equal(invalid.status,409);
+  const end=await call('driver',path+'/complete',{});
+  assert.equal(end.body.fareMinor,50691);
+  assert.ok(end.body.cashRecordedAt);
+  await call('dispatcher','/v1/admin/map-settings',{...tariff,enabled:false});
+});
+
 test('late drivers race for one waiting ride, then an expired offer goes to a different driver', async () => {
   const report = driver => call(driver, '/v1/drivers/me/presence',
     { point: { latitude: 7, longitude: 81, capturedAt: Date.now() } });
