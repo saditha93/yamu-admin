@@ -7,7 +7,10 @@ for(const role of roles){
   const card=document.querySelector('template').content.firstElementChild.cloneNode(true);
   card.id=role;
   card.querySelector('h2').textContent='Yamu '+name;
-  card.querySelector('p').textContent=role==='driver'?'Accept offers and manage trips.':'Request a taxi and follow your ride.';
+  card.querySelector('p').textContent=role==='driver'?'Manage your availability, accept rides and view earnings.':'Book a taxi, follow your driver and share your trip.';
+  const features=role==='driver'?['Clear ride offers','One-tap directions','Simple PIN and cash confirmation']:['Easy pickup and destination','Live ride tracking','Safety and trusted contacts'];
+  const list=card.querySelector('.feature-list');
+  for(const feature of features){const row=document.createElement('div');row.textContent='✓  '+feature;list.append(row);}
   const link=card.querySelector('a');
   link.href='/'+role+'.apk';
   link.textContent='↓  Download '+name+' APK';
@@ -29,7 +32,7 @@ for(const role of roles){
 fetch('/api/apps').then(r=>r.json()).then(data=>{
   for(const app of data){
     const card=document.getElementById(app.role);
-    card.querySelector('.meta').textContent=app.version ? 'Version code '+app.version+'  ·  '+(app.size/1048576).toFixed(1)+' MiB' : 'Awaiting first build';
+    card.querySelector('.meta').textContent=app.version ? 'Latest build · v'+app.version+'  ·  '+(app.size/1048576).toFixed(1)+' MiB' : 'Awaiting first build';
     if(!app.version){card.querySelector('a').removeAttribute('href');continue;}
     card.querySelector('code').textContent=app.sha256;
     card.querySelector('details').hidden=false;
