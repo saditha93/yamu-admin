@@ -325,7 +325,7 @@ test('maps usage is dispatcher-only and concurrent quota reservations cannot exc
     const usage=(await call('dispatcher',path)).body;
     assert.equal(usage.today,250);
     assert.equal(usage.geocoding.today,0);
-    assert.equal(usage.monthlyLimit,7750);
+    assert.equal(usage.monthlyLimit,775);
   } finally { await Promise.all(connections.map(c=>c.end())); }
 });
 

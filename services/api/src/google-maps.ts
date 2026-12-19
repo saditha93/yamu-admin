@@ -12,8 +12,11 @@ export async function mapsUsage(db: Database) {
   const geocoding = await db.pool.query(`SELECT coalesce(max(requests) FILTER (WHERE day=(now() AT TIME ZONE 'America/Los_Angeles')::date),0)::int AS today,
     coalesce(sum(requests),0)::int AS month FROM yamu.google_maps_usage
     WHERE service='geocoding' AND day >= date_trunc('month',now() AT TIME ZONE 'America/Los_Angeles')::date`);
-  return {...result.rows[0],enabled:!!key(),dailyLimit,monthlyLimit:7750,
-    geocoding:{...geocoding.rows[0],enabled:!!key('geocoding')}};
+  const traffic=await db.pool.query(`SELECT coalesce(max(requests) FILTER(WHERE day=(now() AT TIME ZONE 'America/Los_Angeles')::date),0)::int AS today,
+    coalesce(sum(requests),0)::int AS month FROM yamu.google_maps_usage
+    WHERE service='traffic' AND day>=date_trunc('month',now() AT TIME ZONE 'America/Los_Angeles')::date`);
+  return {...result.rows[0],traffic:{...traffic.rows[0],dailyLimit:100,monthlyLimit:3100},enabled:!!key(),dailyLimit:25,monthlyLimit:775,
+    geocoding:{...geocoding.rows[0],enabled:!!key('geocoding'),dailyLimit:250,monthlyLimit:7750}};
 }
 export async function roadDistance(db: Database, pins: Pins) {
   const apiKey = key();
@@ -38,12 +41,12 @@ export async function roadDistance(db: Database, pins: Pins) {
   }
 }
 
-async function reserve(db:Database,service:'routes'|'geocoding') {
+async function reserve(db:Database,service:'routes'|'geocoding'|'traffic') {
   // Count each attempted request independently of the quote transaction.
   const reserved = await db.pool.query(`INSERT INTO yamu.google_maps_usage(day,service,requests)
     VALUES ((clock_timestamp() AT TIME ZONE 'America/Los_Angeles')::date,$2,1)
     ON CONFLICT(day,service) DO UPDATE SET requests=yamu.google_maps_usage.requests+1
-    WHERE yamu.google_maps_usage.requests<$1 RETURNING requests`,[dailyLimit,service]);
+    WHERE yamu.google_maps_usage.requests<$1 RETURNING requests`,[service==='traffic'?100:service==='routes'?25:dailyLimit,service]);
   if (!reserved.rowCount) throw new ConflictException('Daily map allowance reached. Choose a pin or preset fare.');
 }
 export async function addressSearch(db:Database,address:string) {
@@ -61,4 +64,22 @@ export async function addressSearch(db:Database,address:string) {
     return data.results.slice(0,5).map((result:any)=>({label:result.formatted_address,
       latitude:result.geometry.location.lat,longitude:result.geometry.location.lng}));
   } catch { throw new ServiceUnavailableException('Address search unavailable. Choose a map pin.'); }
+}
+
+export async function trafficDuration(db:Database,pins:Pins) {
+  const apiKey=key();
+  if(!apiKey)return undefined;
+  await reserve(db,'traffic');
+  const point=({latitude,longitude}:Pins['pickup'])=>({location:{latLng:{latitude,longitude}}});
+  const response=await fetch('https://routes.googleapis.com/directions/v2:computeRoutes',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Goog-Api-Key':apiKey,
+      'X-Goog-FieldMask':'routes.duration'},
+    body:JSON.stringify({origin:point(pins.pickup),destination:point(pins.dropoff),travelMode:'DRIVE',
+      routingPreference:'TRAFFIC_AWARE',computeAlternativeRoutes:false}),
+    signal:AbortSignal.timeout(3500),redirect:'error'
+  });
+  if(!response.ok)throw Error('Traffic ETA unavailable');
+  const duration=(await response.json()).routes?.[0]?.duration;
+  if(typeof duration!=='string'||!/^\d+s$/.test(duration))throw Error('Traffic ETA unavailable');
+  return Number(duration.slice(0,-1));
 }

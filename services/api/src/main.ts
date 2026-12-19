@@ -92,6 +92,10 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   active(@Req() { actor }: ActorRequest) { return this.booking.activeTrip(actor); }
 
+  @Get('trips/:id/eta')
+  @Header('Cache-Control','no-store')
+  eta(@Req() {actor}:ActorRequest,@Param('id') id:string) {return this.booking.trafficEta(actor,validate(z.uuid(),id));}
+
   @Get('trips/:id')
   @Header('Cache-Control', 'no-store')
   trip(@Req() { actor }: ActorRequest, @Param('id') id: string) {

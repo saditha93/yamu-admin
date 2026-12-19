@@ -146,7 +146,7 @@ type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: 
 type MapRate = { id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
 
 function MapRates({ auth }: { auth: SupabaseClient }) {
-  const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;geocoding:{today:number;month:number;enabled:boolean}}>();
+  const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;traffic:{today:number;month:number;dailyLimit:number;monthlyLimit:number};geocoding:{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number}}>();
   const [rates, setRates] = useState<MapRate[]>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -164,7 +164,8 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     <summary>Map bookings and fares</summary>
     <p>Both pins must be inside the radius around the pickup. Road-distance fares apply when Google Routes is enabled. Preset fares stay unchanged.</p>
     {usage && <p>Google Routes {usage.enabled?'enabled':'disabled'} · {usage.today}/{usage.dailyLimit} requests today · {usage.month}/{usage.monthlyLimit} monthly maximum</p>}
-    {usage && <p>Address search {usage.geocoding.enabled?'enabled':'disabled'} · {usage.geocoding.today}/{usage.dailyLimit} today · {usage.geocoding.month}/{usage.monthlyLimit} monthly maximum</p>}
+    {usage?.traffic && <p>Traffic ETA · {usage.traffic.today}/{usage.traffic.dailyLimit} today · {usage.traffic.month}/{usage.traffic.monthlyLimit} monthly maximum</p>}
+    {usage && <p>Address search {usage.geocoding.enabled?'enabled':'disabled'} · {usage.geocoding.today}/{usage.geocoding.dailyLimit} today · {usage.geocoding.month}/{usage.geocoding.monthlyLimit} monthly maximum</p>}
     {message && <p role="status">{message}</p>}
     {!rates && <button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh settings</button>}
     {rates?.length === 0 && <p>Configure pickup coordinates to add a service area.</p>}

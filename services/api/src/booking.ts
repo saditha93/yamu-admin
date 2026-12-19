@@ -1,4 +1,4 @@
-import { roadDistance, mapsUsage, addressSearch } from './google-maps.js';
+import { roadDistance, mapsUsage, addressSearch, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
 import { price, type Pins, type Point, type Tariff } from './pricing.js';
@@ -256,6 +256,31 @@ export class Booking {
     } catch (error) {
       return this.rethrowConflict(error);
     }
+  }
+
+  async trafficEta(actor:Actor,id:string) {
+    const result=await this.db.pool.query<Trip>(tripSelect+' WHERE t.id=$1 AND (t.rider_id=$2 OR t.driver_id=$2)',[id,actor.id]);
+    const trip=result.rows[0];
+    if(!trip)throw new NotFoundException('Ride not found.');
+    if(!trip.position || !trip.map_details || !['assigned','in_progress'].includes(trip.status))return {eta:null};
+    const phase=trip.status;
+    // One attempt per ride and phase every three minutes across both mobile clients.
+    const claim=await this.db.pool.query(`INSERT INTO yamu.trip_eta(trip_id,phase) VALUES($1,$2)
+      ON CONFLICT(trip_id) DO UPDATE SET phase=EXCLUDED.phase,attempted_at=clock_timestamp(),
+        seconds=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.seconds END,
+        calculated_at=CASE WHEN yamu.trip_eta.phase=EXCLUDED.phase THEN yamu.trip_eta.calculated_at END
+      WHERE yamu.trip_eta.phase<>EXCLUDED.phase OR yamu.trip_eta.attempted_at<now()-interval '3 minutes'
+      RETURNING attempted_at`,[id,phase]);
+    if(claim.rowCount){
+      try {
+        const seconds=await trafficDuration(this.db,{pickup:trip.position,dropoff:phase==='assigned'?trip.map_details.pickup:trip.map_details.dropoff});
+        if(seconds!==undefined)await this.db.pool.query(`UPDATE yamu.trip_eta SET seconds=$3,calculated_at=clock_timestamp()
+          WHERE trip_id=$1 AND attempted_at=$2 AND phase=$4`,[id,claim.rows[0].attempted_at,seconds,phase]);
+      } catch { /* ETA availability must never block the ride. */ }
+    }
+    const cached=await this.db.pool.query(`SELECT seconds,calculated_at AS "calculatedAt",phase
+      FROM yamu.trip_eta WHERE trip_id=$1 AND phase=$2 AND calculated_at>now()-interval '5 minutes'`,[id,phase]);
+    return {eta:cached.rows[0]??null};
   }
 
   async readTrip(actor: Actor, id: string) {

@@ -8,8 +8,8 @@ test('Google Routes is disabled without a staging key; failed requests consume a
   let reserved=0,calls=0;
   const db={pool:{query:async(sql,values)=>{
     if(sql.includes('INSERT')) {
-      assert.equal(values[0],250);
-      if(reserved===250)return {rowCount:0};
+      assert.equal(values[0],25);
+      if(reserved===25)return {rowCount:0};
       reserved++;
       return {rowCount:1};
     }
@@ -29,13 +29,13 @@ test('Google Routes is disabled without a staging key; failed requests consume a
       return Response.json({routes:[{distanceMeters:2600,duration:'300s'}]});
     };
     assert.deepEqual(await roadDistance(db,pins),{meters:2600,durationSeconds:300});
-    reserved=249;
+    reserved=24;
     globalThis.fetch=async()=>{calls++;return new Response(null,{status:503});};
     const results=await Promise.allSettled([roadDistance(db,pins),roadDistance(db,pins)]);
     assert.equal(results.filter(r=>r.status==='rejected').length,2);
-    assert.equal(reserved,250);
+    assert.equal(reserved,25);
     assert.equal(calls,2);
-    assert.equal((await mapsUsage(db)).monthlyLimit,7750);
+    assert.equal((await mapsUsage(db)).monthlyLimit,775);
   } finally {
     globalThis.fetch=original;
     for(const [name,value] of [['APP_ENV',prev.env],['GOOGLE_ROUTES_KEY',prev.key]]) {
