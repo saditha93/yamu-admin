@@ -48,7 +48,8 @@ class BookingController {
   @Post('map-address')
   @Header('Cache-Control','no-store')
   searchAddress(@Req() {actor}:ActorRequest,@Body() body:unknown) {
-    return this.booking.searchAddress(actor,validate(z.strictObject({address:z.string().trim().min(3).max(160)}),body).address);
+    const input=validate(z.strictObject({address:z.string().trim().min(3).max(160),routeId:z.uuid().optional()}),body);
+    return this.booking.searchAddress(actor,input.address,input.routeId);
   }
 
   @Post('map-quotes')

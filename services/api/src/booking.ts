@@ -1,7 +1,7 @@
 import { roadDistance, mapsUsage, addressSearch, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
-import { price, type Pins, type Point, type Tariff } from './pricing.js';
+import { distance, price, type Pins, type Point, type Tariff } from './pricing.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PoolClient } from 'pg';
@@ -163,9 +163,13 @@ export class Booking {
        ORDER BY pickup,dropoff LIMIT 100`)).rows;
   }
 
-  async searchAddress(actor:Actor,address:string) {
+  async searchAddress(actor:Actor,address:string,routeId?:string) {
     this.requireRole(actor,'rider');
-    return addressSearch(this.db,address);
+    if(!routeId)return addressSearch(this.db,address);
+    const area=(await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0];
+    if(!area)throw new ConflictException('This service area is unavailable.');
+    const results=await addressSearch(this.db,address,area);
+    return results.filter(point=>distance(area,point)<=area.radiusKm*1000).sort((a,b)=>distance(area,a)-distance(area,b));
   }
 
   async googleUsage(actor:Actor) {

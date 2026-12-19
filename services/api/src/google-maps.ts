@@ -49,20 +49,22 @@ async function reserve(db:Database,service:'routes'|'geocoding'|'traffic') {
     WHERE yamu.google_maps_usage.requests<$1 RETURNING requests`,[service==='traffic'?100:service==='routes'?25:dailyLimit,service]);
   if (!reserved.rowCount) throw new ConflictException('Daily map allowance reached. Choose a pin or preset fare.');
 }
-export async function addressSearch(db:Database,address:string) {
+export async function addressSearch(db:Database,address:string,area?:{latitude:number;longitude:number;radiusKm:number}) {
   const apiKey=key('geocoding');
   if(!apiKey) throw new ServiceUnavailableException('Address search is unavailable. Choose a map pin.');
   await reserve(db,'geocoding');
   try {
     const url=new URL('https://maps.googleapis.com/maps/api/geocode/json');
-    url.search=new URLSearchParams({address,components:'country:LK',key:apiKey}).toString();
+    const params=new URLSearchParams({address,components:'country:LK',key:apiKey});
+    if(area){const lat=area.radiusKm/111;const lon=lat/Math.cos(area.latitude*Math.PI/180);params.set('bounds',`${area.latitude-lat},${area.longitude-lon}|${area.latitude+lat},${area.longitude+lon}`);}
+    url.search=params.toString();
     const response=await fetch(url,{signal:AbortSignal.timeout(3500),redirect:'error'});
     if(!response.ok)throw Error();
     const data=await response.json();
     if(data.status==='ZERO_RESULTS')return [];
     if(data.status!=='OK')throw Error();
-    return data.results.slice(0,5).map((result:any)=>({label:result.formatted_address,
-      latitude:result.geometry.location.lat,longitude:result.geometry.location.lng}));
+    return data.results.slice(0,5).map((result:any)=>({label:result.formatted_address as string,
+      latitude:Number(result.geometry.location.lat),longitude:Number(result.geometry.location.lng)})).filter((point:{label:string;latitude:number;longitude:number})=>typeof point.label==='string'&&Number.isFinite(point.latitude)&&Number.isFinite(point.longitude)) as {label:string;latitude:number;longitude:number}[];
   } catch { throw new ServiceUnavailableException('Address search unavailable. Choose a map pin.'); }
 }
 

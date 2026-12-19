@@ -43,3 +43,16 @@ test('Google Routes is disabled without a staging key; failed requests consume a
     }
   }
 });
+
+test('address suggestions bias nearby area and reserve the existing geocoding quota',async()=>{
+  const original=globalThis.fetch,env=process.env.APP_ENV,old=process.env.GOOGLE_GEOCODING_KEY;
+  const {addressSearch}=await import('../dist/google-maps.js');
+  let calls=0,reserved=249;
+  const db={pool:{query:async(_sql,values)=>{assert.deepEqual(values,[250,'geocoding']);if(reserved===250)return {rowCount:0};reserved++;return {rowCount:1};}}};
+  try{
+    process.env.APP_ENV='staging';process.env.GOOGLE_GEOCODING_KEY='unit-test';
+    globalThis.fetch=async url=>{calls++;const p=new URL(url).searchParams;assert.equal(p.get('components'),'country:LK');assert.equal(p.get('address'),'Station');assert.ok(p.get('bounds'));return Response.json({status:'OK',results:[{formatted_address:'Station, Sri Lanka',geometry:{location:{lat:7,lng:81}}}]});};
+    assert.deepEqual(await addressSearch(db,'Station',{latitude:7,longitude:81,radiusKm:15}),[{label:'Station, Sri Lanka',latitude:7,longitude:81}]);
+    await assert.rejects(()=>addressSearch(db,'Station',{latitude:7,longitude:81,radiusKm:15}));assert.equal(calls,1);
+  }finally{globalThis.fetch=original;for(const [key,value] of [['APP_ENV',env],['GOOGLE_GEOCODING_KEY',old]]){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+});
