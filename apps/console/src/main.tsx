@@ -9,7 +9,7 @@ import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
 type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; mapDetails?: { distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
-type Driver = { id: string; displayName: string; available: boolean };
+type Driver = { id: string; displayName: string; available: boolean; online?:boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
   in_progress: 'On trip', completed: 'Completed', cancelled: 'Cancelled',
@@ -289,7 +289,10 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <div className="page-title"><h1>Ride dispatch</h1>
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
-      <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Eligible drivers</dt><dd>{data ? drivers.length : '—'}</dd></div></dl>
+      <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
+      <details className="surface matching"><summary>Driver availability</summary>
+        {(data?.drivers??[]).map(d=><p key={d.id}>{d.displayName} · {d.online?'Online':d.available?'Manual dispatch only':'Offline or on trip'}</p>)}
+      </details>
       <Schedules request={(path,body)=>call(auth,path,body)} />
       <Support request={(path, body) => call(auth, path, body)} />
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />

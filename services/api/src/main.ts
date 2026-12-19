@@ -112,6 +112,23 @@ class BookingController {
     return this.booking.matching(actor, validate(z.strictObject({ routeId: z.uuid(), enabled: z.boolean() }), body));
   }
 
+  @Get('drivers/me/tracking')
+  @Header('Cache-Control','no-store')
+  trackingStatus(@Req() {actor}:ActorRequest) {return this.booking.trackingStatus(actor);}
+
+  @Post('drivers/me/tracking')
+  @HttpCode(200)
+  tracking(@Req() {actor}:ActorRequest,@Body() body:unknown) {
+    return this.booking.tracking(actor,validate(z.discriminatedUnion('action',[
+      z.strictObject({action:z.literal('start')}),
+      z.strictObject({action:z.literal('stop'),lease:z.uuid()}),
+      z.strictObject({action:z.literal('fix'),lease:z.uuid(),point:z.strictObject({
+        latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180),
+        capturedAt:z.number().int().positive().max(8640000000000000)
+      })})
+    ]),body));
+  }
+
   @Post('drivers/me/presence')
   @HttpCode(200)
   presence(@Req() { actor }: ActorRequest, @Body() body: unknown) {

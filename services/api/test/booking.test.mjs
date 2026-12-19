@@ -811,3 +811,26 @@ test('only booked destinations become recent, capped at ten, removable, expiring
   assert.ok((await call('rider','/v1/history')).body.items.length);
   await days(30);
 });
+
+
+test('background tracking rotates leases, expires stale availability and shares only active trip fixes',async()=>{
+  const path='/v1/drivers/me/tracking';
+  const point={latitude:7,longitude:81,capturedAt:Date.now()};
+  assert.equal((await call('rider',path,{action:'start'})).status,403);
+  await db.query("UPDATE yamu.driver_checks SET status='approved',licence_until=current_date+90,insurance_until=current_date+90 WHERE driver_id=$1",[ids.driver]);
+  const first=await call('driver',path,{action:'start'});
+  assert.equal(first.status,200);
+  const lease=first.body.lease;
+  assert.equal((await call('driver',path,{action:'fix',lease,point})).body.online,true);
+  assert.equal((await call('driver',path)).body.online,true);
+  await db.query("UPDATE yamu.driver_presence SET captured_at=now()-interval '31 seconds' WHERE driver_id=$1",[ids.driver]);
+  assert.equal((await call('driver',path)).body.online,false);
+  const newLease=(await call('driver',path,{action:'start'})).body.lease;
+  assert.notEqual(lease,newLease);
+  assert.equal((await call('driver',path,{action:'fix',lease,point})).status,409);
+  assert.equal((await call('driver',path,{action:'fix',lease:newLease,point:{...point,capturedAt:Date.now()}})).status,200);
+  assert.equal((await call('driver',path,{action:'stop',lease:newLease})).body.online,false);
+  assert.equal((await call('driver',path,{action:'fix',lease:newLease,point})).status,409);
+  assert.equal((await call('driver',path)).body.online,false);
+  assert.equal((await call('driver','/v1/drivers/me/presence',{point})).status,409);
+});

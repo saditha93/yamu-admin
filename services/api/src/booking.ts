@@ -303,8 +303,73 @@ export class Booking {
        FROM yamu.service_routes WHERE enabled ORDER BY pickup,dropoff LIMIT 100`)).rows;
   }
 
+  async trackingStatus(actor:Actor) {
+    this.requireRole(actor,'driver');
+    const result=await this.db.pool.query(`SELECT
+      EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=$1 AND captured_at>now()-interval '30 seconds') AS online,
+      EXISTS(SELECT FROM yamu.trips WHERE driver_id=$1 AND status IN ('assigned','arrived','in_progress')) AS active,
+      EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=$1 AND enabled) AND
+      (EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=$1 AND captured_at>now()-interval '30 seconds') OR
+       EXISTS(SELECT FROM yamu.trip_locations l JOIN yamu.trips t ON t.id=l.trip_id
+         WHERE t.driver_id=$1 AND t.status IN ('assigned','arrived','in_progress') AND l.captured_at>now()-interval '30 seconds')) AS sharing`,[actor.id]);
+    return result.rows[0];
+  }
+
+  async tracking(actor:Actor,input:{action:'start'|'stop'|'fix';lease?:string;point?:{latitude:number;longitude:number;capturedAt:number}}) {
+    this.requireRole(actor,'driver');
+    return this.db.transaction(async client=>{
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,16))',[actor.id]);
+      if(input.action==='start'){
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.id]);
+        const verified=await client.query(`SELECT 1 FROM yamu.accounts a WHERE a.id=$1 AND a.enabled AND ${eligible('a.id')}`,[actor.id]);
+        if(!verified.rowCount)throw new ConflictException('Driver and vehicle approval required.');
+        const result=await client.query(`INSERT INTO yamu.driver_tracking(driver_id,lease,enabled)
+          VALUES($1,gen_random_uuid(),true) ON CONFLICT(driver_id) DO UPDATE SET lease=gen_random_uuid(),enabled=true
+          RETURNING lease`,[actor.id]);
+        await client.query('DELETE FROM yamu.driver_presence WHERE driver_id=$1',[actor.id]);
+        return result.rows[0];
+      }
+      const valid=await client.query('SELECT 1 FROM yamu.driver_tracking WHERE driver_id=$1 AND lease=$2 AND enabled',[actor.id,input.lease]);
+      if(!valid.rowCount)throw new ConflictException('Location sharing session ended. Go online again.');
+      if(input.action==='stop'){
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.id]);
+        await client.query('UPDATE yamu.driver_tracking SET enabled=false WHERE driver_id=$1',[actor.id]);
+        await client.query('DELETE FROM yamu.driver_presence WHERE driver_id=$1',[actor.id]);
+        await client.query(`DELETE FROM yamu.trip_locations WHERE trip_id IN
+          (SELECT id FROM yamu.trips WHERE driver_id=$1 AND status IN ('assigned','arrived','in_progress'))`,[actor.id]);
+        await client.query(`UPDATE yamu.offers SET expires_at=clock_timestamp() WHERE driver_id=$1
+          AND accepted_at IS NULL AND expires_at>clock_timestamp()`,[actor.id]);
+        return {online:false};
+      }
+      const point=input.point!;
+      const age=Date.now()-point.capturedAt;
+      if(age>30000 || age< -5000)throw new ConflictException('Get a fresh GPS reading.');
+      // Lock the active trip before updating its location. Completion removes the fix.
+      const active=await client.query(`SELECT id FROM yamu.trips WHERE driver_id=$1
+        AND status IN ('assigned','arrived','in_progress') FOR UPDATE`,[actor.id]);
+      if(active.rows[0]){
+        await client.query(`INSERT INTO yamu.trip_locations AS last(trip_id,latitude,longitude,captured_at)
+          VALUES($1,$2,$3,$4) ON CONFLICT(trip_id) DO UPDATE SET latitude=EXCLUDED.latitude,
+          longitude=EXCLUDED.longitude,captured_at=EXCLUDED.captured_at WHERE last.captured_at<EXCLUDED.captured_at`,
+          [active.rows[0].id,point.latitude,point.longitude,new Date(point.capturedAt)]);
+        return {online:false,sharing:true};
+      }
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.id]);
+      const result=await client.query(`INSERT INTO yamu.driver_presence AS last(driver_id,latitude,longitude,captured_at)
+        SELECT $1,$2,$3,$4 WHERE ${eligible('$1')} AND NOT EXISTS
+          (SELECT FROM yamu.trips WHERE driver_id=$1 AND status IN ('assigned','arrived','in_progress'))
+        ON CONFLICT(driver_id) DO UPDATE SET latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,
+          captured_at=EXCLUDED.captured_at WHERE last.captured_at<=EXCLUDED.captured_at`,
+        [actor.id,point.latitude,point.longitude,new Date(point.capturedAt)]);
+      if(result.rowCount)await this.retryWaitingRide(client,actor.id);
+      return {online:!!result.rowCount,sharing:!!result.rowCount};
+    });
+  }
+
   async presence(actor: Actor, point: { latitude: number; longitude: number; capturedAt: number } | null) {
     this.requireRole(actor, 'driver');
+    if ((await this.db.pool.query('SELECT 1 FROM yamu.driver_tracking WHERE driver_id=$1',[actor.id])).rowCount)
+      throw new ConflictException('Use the current Driver app to manage availability.');
     if (!point) {
       await this.db.pool.query('DELETE FROM yamu.driver_presence WHERE driver_id = $1', [actor.id]);
       return { online: false };
@@ -312,6 +377,9 @@ export class Booking {
     const age = Date.now() - point.capturedAt;
     if (age > 30000 || age < -5000) throw new ConflictException('Get a fresh GPS reading.');
     return this.db.transaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,16))',[actor.id]);
+      if((await client.query('SELECT 1 FROM yamu.driver_tracking WHERE driver_id=$1',[actor.id])).rowCount)
+        throw new ConflictException('Use the current Driver app to manage availability.');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [actor.id]);
       const result = await client.query(
         `INSERT INTO yamu.driver_presence AS last (driver_id,latitude,longitude,captured_at)
@@ -348,7 +416,10 @@ export class Booking {
     return (await this.db.pool.query(
       `SELECT a.id, a.display_name AS "displayName",
           NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id
-            AND t.status IN ('assigned','arrived','in_progress')) AS available
+            AND t.status IN ('assigned','arrived','in_progress')) AND
+          (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=a.id) OR
+            EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds')) AS available,
+          EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS online
         FROM yamu.accounts a WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
     )).rows;
   }
@@ -382,6 +453,9 @@ export class Booking {
       const trip = await this.get(tripId, client, true);
       if (trip.status !== 'requested') throw new ConflictException('This ride is no longer waiting.');
       await this.requireVerified(client, driverId);
+      const offline=await client.query(`SELECT 1 FROM yamu.driver_tracking d WHERE d.driver_id=$1 AND
+        (NOT d.enabled OR NOT EXISTS(SELECT FROM yamu.driver_presence p WHERE p.driver_id=$1 AND p.captured_at>clock_timestamp()-interval '30 seconds'))`,[driverId]);
+      if(offline.rowCount)throw new ConflictException('This driver is offline.');
       const existing = await client.query<Offer>(
         `SELECT * FROM yamu.offers WHERE trip_id = $1 AND driver_id = $2
          AND expires_at > clock_timestamp() AND accepted_at IS NULL`, [tripId, driverId],
@@ -413,7 +487,11 @@ export class Booking {
               q.pickup,q.dropoff,q.fare_minor AS "fareMinor", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
        LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
-       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND o.expires_at > clock_timestamp() AND t.status = 'requested'
+       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')}
+         AND (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=$1) OR
+           EXISTS(SELECT FROM yamu.driver_tracking d JOIN yamu.driver_presence p ON p.driver_id=d.driver_id
+             WHERE d.driver_id=$1 AND d.enabled AND p.captured_at>clock_timestamp()-interval '30 seconds'))
+         AND o.declined_at IS NULL AND o.expires_at > clock_timestamp() AND t.status = 'requested'
          AND t.updated_at > clock_timestamp()-interval '5 minutes'
        ORDER BY o.expires_at LIMIT 20`, [actor.id],
     )).rows;
@@ -450,6 +528,9 @@ export class Booking {
         if (offer.accepted_at && trip.driver_id === actor.id && trip.status !== 'cancelled') return this.snapshot(trip, actor);
         if (trip.status !== 'requested') throw new ConflictException('This ride has already been taken or closed.');
         await this.requireVerified(client, actor.id);
+        const offline=await client.query(`SELECT 1 FROM yamu.driver_tracking d WHERE d.driver_id=$1 AND
+          (NOT d.enabled OR NOT EXISTS(SELECT FROM yamu.driver_presence p WHERE p.driver_id=$1 AND p.captured_at>clock_timestamp()-interval '30 seconds'))`,[actor.id]);
+        if(offline.rowCount)throw new ConflictException('Go online again before accepting a ride.');
         const accepted = await client.query(
           `UPDATE yamu.offers SET accepted_at = clock_timestamp() WHERE id = $1
            AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > clock_timestamp()
@@ -468,6 +549,8 @@ export class Booking {
 
   async location(actor: Actor, id: string, point: { latitude: number; longitude: number; capturedAt: number }) {
     this.requireRole(actor, 'driver');
+    if ((await this.db.pool.query('SELECT 1 FROM yamu.driver_tracking WHERE driver_id=$1',[actor.id])).rowCount)
+      throw new ConflictException('Use the current Driver app to share location.');
     return this.db.transaction(async client => {
       const trip = await this.get(id, client, true);
       if (trip.driver_id !== actor.id) throw new NotFoundException('Ride not found.');
