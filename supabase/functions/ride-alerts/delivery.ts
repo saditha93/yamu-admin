@@ -38,8 +38,8 @@ export function payload(job: Job, now = Date.now()) {
         ttl: ttl + "s",
         restricted_package_name: "taxi.yamu." + job.role + ".staging",
         notification: {
-          channel_id: "rides",
-          sound: "default",
+          channel_id: job.kind === "offer" && job.role === "driver" ? "ride-offers-v2" : "rides",
+          sound: job.kind === "offer" && job.role === "driver" ? "yamu_offer" : "default",
           tag: job.group_id,
           visibility: "PRIVATE",
         },

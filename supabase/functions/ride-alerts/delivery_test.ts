@@ -14,7 +14,7 @@ function check(v: boolean) {
 Deno.test("offers target only staging Driver and expire with the offer", () => {
   const p = payload(job, Date.parse(job.expires) - 12300)!.message;
   check(
-    p.android.ttl === "12s" &&
+    p.android.ttl === "12s" && p.android.notification.channel_id === "ride-offers-v2" && p.android.notification.sound === "yamu_offer" &&
       p.android.restricted_package_name === "taxi.yamu.driver.staging",
   );
   check(payload(job, Date.parse(job.expires)) === null);
