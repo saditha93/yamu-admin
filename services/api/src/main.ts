@@ -55,7 +55,7 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const point = z.strictObject({ latitude:z.number().min(-90).max(90), longitude:z.number().min(-180).max(180) });
-    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional() }),body));
+    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional(), pickupLabel:z.string().trim().min(1).max(200).optional(), dropoffLabel:z.string().trim().min(1).max(200).optional() }),body));
   }
 
   @Get('admin/google-maps-usage')

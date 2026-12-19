@@ -173,7 +173,7 @@ export class Booking {
     return mapsUsage(this.db);
   }
 
-  async mapQuote(actor: Actor, input: Pins & { routeId: string }) {
+  async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string }) {
     this.requireRole(actor, 'rider');
     const initial = (await this.db.pool.query(
       `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
@@ -198,7 +198,7 @@ export class Booking {
       const result = await client.query(
         `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details)
          VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,pickup,dropoff,${scheduleWindow},expires_at AS "expiresAt"`,
-        [actor.id,input.routeId,label(input.pickup),label(input.dropoff),breakdown.fareMinor,details]);
+        [actor.id,input.routeId,input.pickupLabel??label(input.pickup),input.dropoffLabel??label(input.dropoff),breakdown.fareMinor,details]);
       return { ...result.rows[0], stops:input.stops??[], ...breakdown, currency:'LKR' };
     });
   }

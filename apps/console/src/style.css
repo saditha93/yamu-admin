@@ -135,3 +135,17 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 .schedules p,.schedules small { color:#496159; overflow-wrap:anywhere; }
 .schedules [role=alert] { color:#a63223; }
 .schedules input[name=reason] { display:block; width:100%; max-width:40rem; padding:12px; margin-top:8px; border:1px solid #9bac9e; border-radius:8px; font:inherit; }
+
+/* Yamu operations design */
+:root { background:#f3f6f5; --line:#dce6e2; --teal:#123e37; --ink:#15352f; --amber:#f7bf48; }
+header { position:sticky;top:0;z-index:10;box-shadow:0 3px 12px #123e3714; }
+.main { max-width:1440px;padding:clamp(1rem,3vw,2.8rem); }
+.page-title h1 { font-size:clamp(1.9rem,3vw,2.7rem); }
+.surface,.summary>div { border-radius:18px;box-shadow:0 3px 12px #18372c07; }
+.summary>div { position:relative;overflow:hidden; }
+.summary>div:before { content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#247b69; }
+.summary>div:first-child:before { background:#e0ab34; }
+.summary dd { font-size:2rem;color:#123e37; }
+button { transition:background-color .16s ease,box-shadow .16s ease; }
+button:active:not(:disabled){ transform:translateY(1px); }
+@media (prefers-reduced-motion:reduce){button{transition:none;}button:active:not(:disabled){transform:none;}}

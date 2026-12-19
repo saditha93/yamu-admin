@@ -26,6 +26,10 @@ const receiptTime = new Intl.DateTimeFormat('en-LK', {
 });
 const time = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', hour: 'numeric', minute: '2-digit' });
 
+function locationLabel(value:string,fallback:string){
+  return !value.trim()||/^(unknown|undefined|null)( address)?$/i.test(value.trim())||/^[-+]?\d+(\.\d+)?,\s*[-+]?\d+(\.\d+)?$/.test(value.trim())?fallback:value;
+}
+
 function Brand() {
   return <div className="brand"><img src="/yamu-logo.png" alt="" /><strong>yamu.taxi</strong><span>Dispatch</span></div>;
 }
@@ -312,7 +316,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </div></div>
           {shown.length ? <ul className="trip-list">{shown.map(trip => <li key={trip.id}>
             <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
-              <div><strong>{trip.pickup} → {trip.dropoff}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
+              <div><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
           </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}
@@ -321,7 +325,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           <h2 id="details-heading">Ride details</h2>
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
-            <dl className="route"><div><dt>Pickup</dt><dd>{selected.pickup}</dd></div><div><dt>Drop-off</dt><dd>{selected.dropoff}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
             {selected.searchUntil && <p>Searching until {time.format(new Date(selected.searchUntil))}</p>}
