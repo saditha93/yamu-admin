@@ -34,7 +34,6 @@ header {
 .brand, .header-actions, .refresh, .filters { display: flex; align-items: center; gap: .6rem; }
 .brand strong { font-size: 1.35rem; letter-spacing: -.045em; }
 .brand span:not(.brand-logo-slot) { padding-left: .55rem; border-left: 1px solid #789890; color: #e0eee9; }
-.environment { color: #172b27; background: var(--amber); padding: .2rem .55rem; border-radius: 2rem; text-transform: capitalize; font-size: .8rem; font-weight: 700; }
 
 .main, .access-layout { width: min(1320px, 100%); margin: auto; padding: clamp(1.2rem, 5vw, 4rem); }
 .page-title, .panel-head { display: flex; gap: 1rem; justify-content: space-between; align-items: end; }
@@ -186,7 +185,12 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 
 .access .admin-auth-layout { min-height: 100vh; }
 .admin-auth-showcase h1 { font-size: clamp(26px, 3vw, 36px); margin-top: 24px; line-height: 1.15; }
-.admin-auth-showcase .environment { align-self: flex-start; }
+.admin-auth-footer { display: flex; align-items: center; }
+.environment-label { display: inline-flex; align-items: center; gap: .45rem; color: var(--brand-accent-light); font-size: .8rem; font-weight: 750; }
+.environment-label > span { width: .5rem; height: .5rem; border-radius: 50%; background: var(--brand-accent); }
+@media (max-width: 820px) {
+  .admin-sidebar-footer { flex-direction: row; justify-content: space-between; align-items: center; }
+}
 .security-pillar > .heritage-icon {
   width: 36px;
   height: 36px;

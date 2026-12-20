@@ -41,6 +41,11 @@ function Glyph({name}:{name:keyof typeof icons}){
   return <span className="heritage-icon" aria-hidden="true" dangerouslySetInnerHTML={{__html:icons[name]}}/>;
 }
 
+function EnvironmentLabel(){
+  if(environment==='production')return null;
+  return <span className="environment-label"><span aria-hidden="true"/> {environment==='staging'?'Staging':'Local'}</span>;
+}
+
 function Brand() {
   return <div className="brand"><span className="brand-logo-slot" aria-hidden="true" dangerouslySetInnerHTML={{__html:logo}}/><strong>yamu.taxi</strong><span>Dispatch</span></div>;
 }
@@ -155,7 +160,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           <div className="security-pillar"><Glyph name="users"/><div><strong>Staff access</strong><p>Manage dispatch, vehicle approvals, and safety incidents from your staff account.</p></div></div>
           <div className="security-pillar"><Glyph name="lock"/><div><strong>Trip and settlement records</strong><p>Review ride receipts and driver settlements.</p></div></div>
         </div>
-        {environment!=='production'&&<p className="environment">{environment}</p>}
+        <footer className="admin-auth-footer"><EnvironmentLabel/></footer>
       </section>
       <section className="admin-auth-panel">
       <form className="surface access-form admin-auth-card" onSubmit={submit}>
@@ -484,12 +489,14 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
             </a>)}
           </div>)}
         </nav>
+        <footer className="admin-sidebar-footer">
+          <EnvironmentLabel/>
+          <button className="secondary" onClick={onSignOut}>Sign out</button>
+        </footer>
       </aside>
       <div className="admin-main">
         <header className="admin-topbar">
           <div className="admin-topbar-title"><strong>Dispatch console</strong></div>
-          <div className="header-actions">{environment!=='production'&&<span className="environment">{environment}</span>}
-            <button className="secondary" onClick={onSignOut}>Sign out</button></div>
         </header>
         <main className="admin-content" id="dispatch-content">
       {section==='overview'&&<section aria-labelledby="overview-title">
