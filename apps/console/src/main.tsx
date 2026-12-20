@@ -322,6 +322,17 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
 
 const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety'] as const;
 type DispatchPage=typeof dispatchPages[number];
+const dispatchTitles:Record<DispatchPage,string>={
+  overview:'Overview',
+  analytics:'Analytics',
+  rides:'Ride dispatch',
+  drivers:'Drivers & Verification',
+  scheduled:'Schedules',
+  pricing:'Pricing and promotions',
+  finance:'Finance',
+  policies:'Zones, Surge & Rules',
+  safety:'Safety, SOS & Support',
+};
 function dispatchPage():DispatchPage{
   const page=window.location.hash.slice(1);
   return dispatchPages.find(item=>item===page)??'overview';
@@ -496,23 +507,24 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       </aside>
       <div className="admin-main">
         <header className="admin-topbar">
-          <div className="admin-topbar-title"><strong>Dispatch console</strong></div>
+          <div className="admin-topbar-title"><h1 id="dispatch-page-title">{dispatchTitles[section]}</h1></div>
+          {(section==='overview'||section==='rides')&&<div className="refresh">
+            {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
+            <button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button>
+          </div>}
         </header>
         <main className="admin-content" id="dispatch-content">
-      {section==='overview'&&<section aria-labelledby="overview-title">
-      <div className="page-title"><h1 id="overview-title">Overview</h1>
-        <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}><Glyph name="refresh"/> Refresh</button></div></div>
+      {section==='overview'&&<section aria-labelledby="dispatch-page-title">
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
         <a className="summary-link" href="#rides">Open recent rides <Glyph name="route"/></a>
       </section>}
-      {section==='analytics'&&<section className="dispatch-group" aria-labelledby="analytics-title">
-        <h1 id="analytics-title">Analytics</h1>
+      {section==='analytics'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         {connectionError&&<p className="error" role="alert">{connectionError}</p>}
         {data?<Analytics trips={trips}/>:!connectionError&&<Loading label="Loading analytics…"/>}
       </section>}
-      {section==='rides'&&<section aria-labelledby="dispatch-rides-title">
-      <div className="page-title"><h1 id="dispatch-rides-title">Ride dispatch</h1><div className="header-actions"><button className="secondary" disabled={!shown.length} onClick={()=>exportTrips(shown)}><Glyph name="download"/> Export CSV</button><button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button></div></div>
+      {section==='rides'&&<section aria-labelledby="dispatch-page-title">
+      <div className="ride-actions"><button className="secondary" disabled={!shown.length} onClick={()=>exportTrips(shown)}><Glyph name="download"/> Export CSV</button></div>
       {connectionError&&<p className="error" role="alert">{connectionError}</p>}
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
@@ -582,8 +594,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         </section>
       </div>
       </section>}
-      {section==='drivers'&&<section className="dispatch-group" aria-labelledby="drivers-heading">
-        <h1 id="drivers-heading">Drivers &amp; Verification</h1>
+      {section==='drivers'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">
             {!data?<Loading label="Loading drivers…"/>:!data.drivers.length?<p>No drivers available.</p>:
@@ -594,24 +605,20 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {label:'Document verification',icon:'fileCheck',content:<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>setRefresh(value=>value+1)} embedded/>},
         ]}/>
       </section>}
-      {section==='scheduled'&&<section className="dispatch-group" aria-labelledby="scheduled-heading">
-        <h1 id="scheduled-heading">Schedules</h1>
+      {section==='scheduled'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <Schedules request={(path,body)=>call(auth,path,body)} />
       </section>}
-      {section==='pricing'&&<section className="dispatch-group" aria-labelledby="pricing-heading">
-        <h1 id="pricing-heading">Pricing and promotions</h1>
+      {section==='pricing'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="pricing-views" label="Pricing views" tabs={[
           {label:'Vehicle categories',icon:'car',content:<Categories request={(path,body)=>call(auth,path,body)}/>},
           {label:'Map fares',icon:'mapPin',content:<MapRates auth={auth}/>},
           {label:'Promotions and referrals',icon:'cash',content:<Promotions request={(path,body)=>call(auth,path,body)}/>},
         ]}/>
       </section>}
-      {section==='finance'&&<section className="dispatch-group" aria-labelledby="finance-heading">
-        <h1 id="finance-heading">Finance</h1>
+      {section==='finance'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <Finance request={(path,body)=>call(auth,path,body)}/>
       </section>}
-      {section==='policies'&&<section className="dispatch-group" aria-labelledby="policies-heading">
-        <h1 id="policies-heading">Zones, Surge &amp; Rules</h1>
+      {section==='policies'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="policy-views" label="Dispatch policy views" tabs={[
           {label:'Driver offers',icon:'zap',content:<Matching auth={auth}/>},
           {label:'Waiting and cancellation',icon:'clock',content:<PickupPolicy request={(path,body)=>call(auth,path,body)}/>},
@@ -623,8 +630,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {label:'Saved places',icon:'mapPin',content:<PlaceSettings request={(path,body)=>call(auth,path,body)}/>},
         ]}/>
       </section>}
-      {section==='safety'&&<section className="dispatch-group" aria-labelledby="safety-heading">
-        <h1 id="safety-heading">Safety, SOS &amp; Support</h1>
+      {section==='safety'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="safety-views" label="Safety and support views" tabs={[
           {label:'Safety and SOS',icon:'shield',content:<Safety request={(path,body)=>call(auth,path,body)}/>},
           {label:'Support and reviews',icon:'support',content:<Support request={(path,body)=>call(auth,path,body)} embedded/>},

@@ -282,7 +282,8 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .analytics-chart > div > div:first-child { display: flex; justify-content: space-between; gap: .75rem; }
 .analytics-bar { height: 8px; margin-top: .35rem; border-radius: 99px; overflow: hidden; background: var(--bg-surface-3); }
 .analytics-bar > span { display: block; height: 100%; border-radius: inherit; }
-#analytics-title + p { margin-block: 1rem; }
+.analytics-chart { margin-top: .8rem; }
+.ride-actions { display: flex; justify-content: flex-end; margin-bottom: .85rem; }
 
 .admin-sidebar .brand { color: var(--sidebar-ink); }
 .admin-nav-btn { text-decoration: none; min-height: 44px; }
