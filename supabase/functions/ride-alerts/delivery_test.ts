@@ -55,3 +55,14 @@ Deno.test("discard only confirmed invalid tokens and retry provider outages", as
     );
   }
 });
+
+Deno.test("both localized catalogs cover every ride notification", () => {
+  const kinds = ["driver_assigned","driver_completed","offer_closed","offer","searching",
+    "reservation_changed","assigned","arrived","in_progress","completed","cancelled","verification"];
+  const now = Date.parse(job.expires)-1000;
+  for (const kind of kinds) {
+    check(/[\u0D80-\u0DFF]/u.test(payload({...job,kind,language:"si"},now)!.message.notification.body));
+    check(/[\u0B80-\u0BFF]/u.test(payload({...job,kind,language:"ta"},now)!.message.notification.body));
+    check(payload({...job,kind},now)!.message.notification.body === payload({...job,kind,language:"en"},now)!.message.notification.body);
+  }
+});

@@ -4,7 +4,7 @@ import { AccountGuard, type ActorRequest } from './auth.js';
 import { Database } from './database.js';
 
 const token=z.string().min(32).max(512).regex(/^[A-Za-z0-9_:-]+$/);
-const register=z.strictObject({token,previous:token.optional(),role:z.enum(['driver','rider'])});
+const register=z.strictObject({token,previous:token.optional(),role:z.enum(['driver','rider']),language:z.enum(['en','si','ta']).default('en')});
 @Controller('v1/push')
 @UseGuards(AccountGuard)
 export class PushController {
@@ -17,7 +17,7 @@ export class PushController {
     const input=register.safeParse(body);
     if (!input.success) throw new BadRequestException('Invalid device registration.');
     if (actor.role!==input.data.role) throw new ForbiddenException();
-    await this.db.pool.query('SELECT yamu.bind_push($1,$2,$3,false)',[actor.id,input.data.token,input.data.previous??null]);
+    await this.db.pool.query('SELECT yamu.bind_push_locale($1,$2,$3,$4)',[actor.id,input.data.token,input.data.previous??null,input.data.language]);
     return {enabled:true};
   }
 

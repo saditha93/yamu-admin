@@ -6,6 +6,7 @@ export type Job = {
   role: "driver" | "rider";
   expires: string;
   group_id: string;
+  language?: "en" | "si" | "ta";
 };
 const messages: Record<string, string> = {
   driver_assigned: "Ride accepted. Open Driver for pickup details.",
@@ -22,9 +23,24 @@ const messages: Record<string, string> = {
   cancelled: "This ride was cancelled. Open the app for details.",
   verification: "Your verification status changed. Open Driver for details.",
 };
+const translated: Record<string, readonly [string,string]> = {
+  driver_assigned: ["ගමන පිළිගෙන ඇත. නංවා ගැනීමේ විස්තර සඳහා යෙදුම විවෘත කරන්න.", "பயணம் ஏற்கப்பட்டது. ஏற்றும் விவரங்களுக்கு செயலியைத் திறக்கவும்."],
+  driver_completed: ["ගමන අවසන්. ඔබේ ඉපැයීම් යාවත්කාලීන කර ඇත.", "பயணம் முடிந்தது. உங்கள் வருமானம் புதுப்பிக்கப்பட்டது."],
+  offer_closed: ["මෙම ගමන් ඉල්ලීම තවදුරටත් ලබාගත නොහැක.", "இந்தப் பயணக் கோரிக்கை இனி கிடைக்காது."],
+  offer: ["නව ගමන් ඉල්ලීමක්. පිළිතුරු දීමට යෙදුම විවෘත කරන්න.", "புதிய பயணக் கோரிக்கை. பதிலளிக்க செயலியைத் திறக்கவும்."],
+  searching: ["කලින් වෙන් කළ ගමන සඳහා රියදුරෙකු සොයමින්.", "முன்பதிவு செய்த பயணத்திற்கு ஓட்டுநரைத் தேடுகிறோம்."],
+  reservation_changed: ["වෙන් කළ ගමන සිදු කළ නොහැක. විස්තර සඳහා Yamu විවෘත කරන්න.", "முன்பதிவு செய்த பயணம் நடைபெறாது. விவரங்களுக்கு Yamu செயலியைத் திறக்கவும்."],
+  assigned: ["රියදුරෙකු ඔබේ ගමන පිළිගෙන ඇත.", "ஓட்டுநர் உங்கள் பயணத்தை ஏற்றுக்கொண்டார்."],
+  arrived: ["රියදුරු පැමිණ ඇත. Yamu යෙදුමෙන් වාහනය තහවුරු කරන්න.", "ஓட்டுநர் வந்துவிட்டார். Yamu செயலியில் வாகனத்தைச் சரிபார்க்கவும்."],
+  in_progress: ["ඔබේ ගමන ඇරඹී ඇත.", "உங்கள் பயணம் தொடங்கியது."],
+  completed: ["ගමන අවසන්. ඔබේ රිසිට්පත ලබාගත හැක.", "பயணம் முடிந்தது. உங்கள் ரசீது கிடைக்கிறது."],
+  cancelled: ["ගමන අවලංගුයි. විස්තර සඳහා යෙදුම විවෘත කරන්න.", "பயணம் ரத்தானது. விவரங்களுக்கு செயலியைத் திறக்கவும்."],
+  verification: ["තහවුරු කිරීමේ තත්ත්වය වෙනස් වී ඇත. විස්තර සඳහා යෙදුම විවෘත කරන්න.", "சரிபார்ப்பு நிலை மாறியுள்ளது. விவரங்களுக்கு செயலியைத் திறக்கவும்."],
+};
 export function payload(job: Job, now = Date.now()) {
   const ttl = Math.floor((Date.parse(job.expires) - now) / 1000);
-  const body = messages[job.kind];
+  const copy = translated[job.kind];
+  const body = (job.language === "si" ? copy?.[0] : job.language === "ta" ? copy?.[1] : undefined) ?? messages[job.kind];
   if (!body || !Number.isFinite(ttl) || ttl < 1) return null;
   return {
     message: {

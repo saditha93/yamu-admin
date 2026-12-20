@@ -36,7 +36,7 @@ Deno.serve(async (request) => {
       await sql`SET LOCAL ROLE service_role`;
       return await sql<
         Job[]
-      >`SELECT job_id,attempt,token,kind,role,expires::text,group_id FROM public.yamu_claim_push()`;
+      >`SELECT job_id,attempt,token,kind,role,expires::text,group_id,language FROM public.yamu_claim_localized_push()`;
     });
     const outcomes = await Promise.allSettled(jobs.map(async (job) => {
       const outcome = await deliver(job, credentials.project_id, token);
