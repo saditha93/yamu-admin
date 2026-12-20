@@ -204,6 +204,50 @@ type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: 
 
 type MapRate = { routeChangesEnabled?:boolean; id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
 
+function FareSimulator({auth}:{auth:SupabaseClient}){
+  const [data,setData]=useState<{routes:MapRate[];categories:{code:string;name:string;multiplier:number;enabled:boolean}[]}>();
+  const [error,setError]=useState(false);
+  const [routeId,setRouteId]=useState('');
+  const [distance,setDistance]=useState('5');
+  useEffect(()=>{
+    const controller=new AbortController();
+    void Promise.all([
+      call<MapRate[]>(auth,'admin/map-settings',undefined,controller.signal),
+      call<{categories:{code:string;name:string;multiplier:number;enabled:boolean}[]}>(auth,'admin/categories',undefined,controller.signal),
+    ]).then(([routes,vehicles])=>{
+      if(!controller.signal.aborted)setData({routes,categories:vehicles.categories});
+    }).catch(()=>{if(!controller.signal.aborted)setError(true);});
+    return()=>controller.abort();
+  },[auth]);
+  if(error)return <p className="error" role="alert">Could not load fares. Reopen the simulator to try again.</p>;
+  if(!data)return <Loading label="Loading fares…"/>;
+  const route=data.routes.find(item=>item.id===routeId)??data.routes[0];
+  if(!route)return <p className="empty">Add a service area to estimate fares.</p>;
+  const meters=Math.round(Number(distance)*1000);
+  return <section className="surface matching fare-simulator">
+    <div className="simulator-inputs">
+      <label>Service route<select value={route.id} onChange={event=>setRouteId(event.target.value)}>
+        {data.routes.map(item=><option key={item.id} value={item.id}>{item.pickup} → {item.dropoff}</option>)}
+      </select></label>
+      <label>Trip distance (km)<input type="number" min=".1" max="500" step=".1" value={distance} onChange={event=>setDistance(event.target.value)}/></label>
+    </div>
+    <div className="simulator-results">
+      {data.categories.map(category=>{
+        const valid=meters>=100&&meters<=500000;
+        const base=Math.round(route.baseLkr*category.multiplier);
+        const perKm=Math.round(route.kmLkr*category.multiplier);
+        const icon=category.code==='tuk'?'tuk':category.code==='xl'||category.code==='van'?'van':'car';
+        return <article className="receipt" key={category.code}>
+          <strong><Glyph name={icon}/> {category.name}</strong>
+          <span>{category.enabled?'Available for quotes':'Currently unavailable'}</span>
+          <strong>{valid?currency.format((base+Math.round(meters*perKm/1000))/100):'Enter a valid distance'}</strong>
+        </article>;
+      })}
+    </div>
+    <p>Estimate from configured fares and the entered distance.</p>
+  </section>;
+}
+
 function MapRates({ auth }: { auth: SupabaseClient }) {
   const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;traffic:{today:number;month:number;dailyLimit:number;monthlyLimit:number};geocoding:{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number}}>();
   const [rates, setRates] = useState<MapRate[]>();
@@ -622,6 +666,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <SectionTabs id="pricing-views" label="Pricing views" tabs={[
           {label:'Vehicle categories',icon:'car',content:<Categories request={(path,body)=>call(auth,path,body)}/>},
           {label:'Map fares',icon:'mapPin',content:<MapRates auth={auth}/>},
+          {label:'Fare simulator',icon:'car',content:<FareSimulator auth={auth}/>},
           {label:'Promotions and referrals',icon:'cash',content:<Promotions request={(path,body)=>call(auth,path,body)}/>},
         ]}/>
       </section>}

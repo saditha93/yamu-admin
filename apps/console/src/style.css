@@ -314,3 +314,7 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 @media (max-width: 420px) {
   .kpi-grid { grid-template-columns: minmax(0,1fr); }
 }
+
+.fare-simulator { display: grid; gap: 1rem; }
+.simulator-inputs, .simulator-results { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap: .8rem; }
+.simulator-results .receipt { border-inline-start: 4px solid var(--brand-accent); }
