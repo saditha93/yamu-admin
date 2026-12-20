@@ -955,3 +955,28 @@ test('background tracking rotates leases, expires stale availability and shares 
   assert.equal((await call('driver',path)).body.online,false);
   assert.equal((await call('driver','/v1/drivers/me/presence',{point})).status,409);
 });
+
+test('vehicle category pricing is frozen and only category-matched drivers can accept',async()=>{
+  const path='/v1/admin/categories';
+  assert.equal((await call('rider',path)).status,403);
+  assert.equal((await call('staffWithoutMfa',path)).status,403);
+  const category={action:'save',code:'xl',name:'XL',seats:6,multiplier:150,enabled:true};
+  assert.equal((await call('dispatcher',path,category)).status,200);
+  assert.ok((await call('rider','/v1/categories')).body.some(c=>c.code==='xl'));
+  const route=(await db.query("INSERT INTO yamu.service_routes(pickup,dropoff,fare_minor,enabled) VALUES('Category pickup','Category destination',100000,true) RETURNING id")).rows[0].id;
+  await db.query("UPDATE yamu.driver_checks SET status='approved',plate='XLTEST02',licence_until=current_date+90,insurance_until=current_date+90 WHERE driver_id=$1",[ids.driver2]);
+  await db.query("UPDATE yamu.offers SET expires_at=now()-interval '1 second' WHERE driver_id=$1 AND accepted_at IS NULL",[ids.driver2]);
+  assert.equal((await call('dispatcher',path,{action:'assign',driverId:ids.driver2,code:'xl'})).status,200);
+  const quoted=await call('rider2','/v1/quotes',{routeId:route,categoryCode:'xl'});assert.equal(quoted.status,201);assert.equal(quoted.body.fareMinor,150000);
+  await call('dispatcher',path,{...category,multiplier:200});
+  const booked=await call('rider2','/v1/trips',{quoteId:quoted.body.id});assert.equal(booked.status,200);assert.equal(booked.body.categoryCode,'xl');assert.equal(booked.body.fareMinor,150000);
+  const offerPath='/v1/admin/trips/'+booked.body.id+'/offers';assert.equal((await call('dispatcher',offerPath,{driverId:ids.driver})).status,409);
+  await call('driver2','/v1/drivers/me/presence',{point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+  const offered=await call('dispatcher',offerPath,{driverId:ids.driver2});assert.equal(offered.status,200);
+  assert.equal((await call('driver2','/v1/offers/'+offered.body.id+'/accept',{})).body.categoryCode,'xl');
+  assert.equal((await call('dispatcher',path,{action:'assign',driverId:ids.driver2,code:'standard'})).status,409);
+  await call('driver2','/v1/trips/'+booked.body.id+'/arrive',{});const pin=(await call('rider2','/v1/trips/'+booked.body.id)).body.pickupPin;
+  assert.equal((await call('driver2','/v1/trips/'+booked.body.id+'/start',{pin})).status,200);
+  const final=await call('driver2','/v1/trips/'+booked.body.id+'/complete',{});assert.equal(final.body.fareMinor,150000);
+  await call('dispatcher',path,{...category,enabled:false});assert.equal((await call('rider2','/v1/quotes',{routeId:route,categoryCode:'xl'})).status,404);
+});

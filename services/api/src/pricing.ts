@@ -23,7 +23,7 @@ export function price(center: Point, pins: Pins, tariff: Tariff) {
   if(legs.some(m=>m<100))throw new BadRequestException('Keep each stop at least 100 metres apart.');
   const meters=Math.round(legs.reduce((total,m)=>total+m,0));
   if (meters < 100) throw new BadRequestException('Place the pins at least 100 metres apart.');
-  const baseMinor = tariff.baseLkr * 100;
-  const perKmMinor = tariff.kmLkr * 100;
+  const baseMinor = Math.round(tariff.baseLkr * 100);
+  const perKmMinor = Math.round(tariff.kmLkr * 100);
   return { meters, baseMinor, perKmMinor, fareMinor: baseMinor + Math.round(meters * perKmMinor / 1000) };
 }

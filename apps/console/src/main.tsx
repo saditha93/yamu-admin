@@ -1,3 +1,4 @@
+import {Categories} from './Categories';
 import {Safety} from './Safety';
 import {TripSharing} from './TripSharing';
 import { Schedules } from './Schedules';
@@ -10,8 +11,8 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
-type Driver = { id: string; displayName: string; available: boolean; online?:boolean };
+type Trip = { categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Driver = { categoryCode?:string; id: string; displayName: string; available: boolean; online?:boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
   in_progress: 'On trip', completed: 'Completed', cancelled: 'Cancelled',
@@ -266,7 +267,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const selected = selectedId ? shown.find(trip => trip.id === selectedId) : shown[0];
   const drivers = (data?.drivers ?? []).filter(driver => driver.available);
 
-  const candidates = drivers.filter(driver => !selected?.declinedDrivers?.some(d => d.id === driver.id));
+  const candidates = drivers.filter(driver => (!selected?.categoryCode||driver.categoryCode===selected.categoryCode) && !selected?.declinedDrivers?.some(d => d.id === driver.id));
   const declined = selected?.declinedDrivers ?? [];
   const canSend = candidates.some(driver => driver.id === driverId);
 
@@ -306,6 +307,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <Support request={(path, body) => call(auth, path, body)} />
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
       <Matching auth={auth} />
+      <Categories request={(path,body)=>call(auth,path,body)}/>
       <MapRates auth={auth} />
       <PlaceSettings request={(path, body) => call(auth, path, body)} />
       <div className="panels">
@@ -325,7 +327,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           <h2 id="details-heading">Ride details</h2>
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
-            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
             {selected.searchUntil && <p>Searching until {time.format(new Date(selected.searchUntil))}</p>}

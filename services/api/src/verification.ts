@@ -7,7 +7,7 @@ import { Database } from './database.js';
 export const today = "(clock_timestamp() AT TIME ZONE 'Asia/Colombo')::date";
 export const eligible = (id: string) => `EXISTS (SELECT 1 FROM yamu.driver_checks dc WHERE dc.driver_id=${id}
   AND dc.status='approved' AND least(dc.licence_until,dc.insurance_until)>=${today})`;
-const fields = `driver_id AS "driverId",revision,full_name AS "fullName",plate,vehicle,colour,
+const fields = `driver_id AS "driverId",category_code AS "categoryCode",revision,full_name AS "fullName",plate,vehicle,colour,
   licence_until::text AS "licenceUntil",insurance_until::text AS "insuranceUntil",reason,updated_at AS "updatedAt",
   CASE WHEN status IN ('approved','pending') AND least(licence_until,insurance_until)<${today} THEN 'expired' ELSE status END AS status`;
 const text = z.string().trim().min(2).max(80).regex(/^[^\p{Cc}]+$/u);
@@ -62,7 +62,7 @@ export class VerificationController {
         WHERE least($6::date,$7::date)>=${today}
         ON CONFLICT(driver_id) DO UPDATE SET full_name=$2,plate=$3,vehicle=$4,colour=$5,
           licence_until=$6,insurance_until=$7,licence=$8,registration=$9,insurance=$10,
-          status='pending',reason=NULL,revision=gen_random_uuid(),updated_at=clock_timestamp()
+          status='pending',category_code='standard',reason=NULL,revision=gen_random_uuid(),updated_at=clock_timestamp()
         WHERE old.status='rejected' OR (old.status IN ('approved','pending') AND least(old.licence_until,old.insurance_until)<${today})
         RETURNING ${fields}`,[actor.id,a.fullName,a.plate,a.vehicle,a.colour,a.licenceUntil,a.insuranceUntil,...docs]);
       if(!result.rowCount) throw new ConflictException('Check expiry dates or refresh your application status.');

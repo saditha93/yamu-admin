@@ -11,7 +11,7 @@ import { Database } from './database.js';
 type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
 type Action = 'arrive' | 'start' | 'complete' | 'cancel';
 type Trip = {
-  pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
+  category_code:string; category_name:string; pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   cancellation_reason: string | null;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
   map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
@@ -32,14 +32,14 @@ const matchingTables = `FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_i
     COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
   CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id`;
 const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() - interval '5 minutes' AND r.auto_offer AND r.enabled
-  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')}
+  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=a.id AND dc.category_code=q.category_code)
   AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
     WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
 
 const scheduleWindow = `(SELECT json_build_object('leadMinutes',lead_minutes,'horizonDays',horizon_days,
   'serverTime',clock_timestamp()) FROM yamu.service_routes r WHERE r.id=quotes.route_id AND r.enabled
   AND r.auto_offer AND r.schedule_enabled) AS schedule`;
-const tripSelect = `SELECT t.*, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, coalesce(rev.fare_minor,q.fare_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
+const tripSelect = `SELECT t.*,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, coalesce(rev.fare_minor,q.fare_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
@@ -73,7 +73,7 @@ export class Booking {
 
   private snapshot(trip: Trip, actor: Actor) {
     return {
-      id: trip.id,
+      id: trip.id,categoryCode:trip.category_code,categoryName:trip.category_name,
       ...(trip.pickup_at ? {pickupAt:trip.pickup_at} : {}),
       ...(trip.status === 'requested' ? { searchUntil: new Date(trip.updated_at.getTime() + 300000), serverTime: new Date() } : {}),
       ...(trip.cancellation_reason && actor.role !== 'driver' ? { cancellationReason: trip.cancellation_reason } : {}),
@@ -177,7 +177,7 @@ export class Booking {
     return mapsUsage(this.db);
   }
 
-  async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string }) {
+  async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string;categoryCode?:string }) {
     this.requireRole(actor, 'rider');
     const initial = (await this.db.pool.query(
       `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
@@ -185,6 +185,7 @@ export class Booking {
           WHERE id=$1 AND enabled AND map_enabled`,[input.routeId])).rows[0];
     if (!initial) throw new ConflictException('Map bookings are unavailable for this area.');
     price(initial,input,initial);
+    if(!(await this.db.pool.query('SELECT 1 FROM yamu.vehicle_categories WHERE code=$1 AND enabled',[input.categoryCode??'standard'])).rowCount)throw new ConflictException('Select an available vehicle category.');
     const road = await roadDistance(this.db,input);
     return this.db.transaction(async client => {
       const routes = await client.query(
@@ -193,26 +194,29 @@ export class Booking {
           WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
       const area = routes.rows[0];
       if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
-      const baseline = price(area, input, area);
+      const category=(await client.query('SELECT code,name,multiplier FROM yamu.vehicle_categories WHERE code=$1 AND enabled FOR SHARE',[input.categoryCode??'standard'])).rows[0];
+      if(!category)throw new ConflictException('Select an available vehicle category.');
+      const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100,kmLkr:area.kmLkr*category.multiplier/100};
+      const baseline=price(area,input,tariff);
       const breakdown = road ? {...baseline,...road,distanceSource:'road',
         fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)} :
         {...baseline,distanceSource:'straight-line'};
       const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
       const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
       const result = await client.query(
-        `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,pickup,dropoff,${scheduleWindow},expires_at AS "expiresAt"`,
-        [actor.id,input.routeId,input.pickupLabel??label(input.pickup),input.dropoffLabel??label(input.dropoff),breakdown.fareMinor,details]);
+        `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details,category_code,category_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,pickup,dropoff,category_code AS "categoryCode",category_name AS "categoryName",${scheduleWindow},expires_at AS "expiresAt"`,
+        [actor.id,input.routeId,input.pickupLabel??label(input.pickup),input.dropoffLabel??label(input.dropoff),breakdown.fareMinor,details,category.code,category.name]);
       return { ...result.rows[0], stops:input.stops??[], ...breakdown, currency:'LKR' };
     });
   }
 
-  async quote(actor: Actor, routeId: string) {
+  async quote(actor: Actor, routeId: string, categoryCode="standard") {
     this.requireRole(actor, 'rider');
     const result = await this.db.pool.query(
-      `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor)
-       SELECT $1,id,pickup,dropoff,fare_minor FROM yamu.service_routes WHERE id = $2 AND enabled
-       RETURNING id,pickup,dropoff,${scheduleWindow},fare_minor AS "fareMinor",expires_at AS "expiresAt"`, [actor.id, routeId],
+      `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,category_code,category_name)
+       SELECT $1,r.id,r.pickup,r.dropoff,round(r.fare_minor*c.multiplier/100.0)::int,c.code,c.name FROM yamu.service_routes r CROSS JOIN yamu.vehicle_categories c WHERE r.id=$2 AND r.enabled AND c.code=$3 AND c.enabled
+       RETURNING id,pickup,dropoff,category_code AS "categoryCode",category_name AS "categoryName",${scheduleWindow},fare_minor AS "fareMinor",expires_at AS "expiresAt"`, [actor.id, routeId,categoryCode],
     );
     if (!result.rows[0]) throw new NotFoundException('This route is unavailable.');
     return { ...result.rows[0], currency: 'LKR' };
@@ -504,7 +508,7 @@ export class Booking {
   async drivers(actor: Actor) {
     this.requireRole(actor, 'dispatcher');
     return (await this.db.pool.query(
-      `SELECT a.id, a.display_name AS "displayName",
+      `SELECT a.id, a.display_name AS "displayName",(SELECT category_code FROM yamu.driver_checks WHERE driver_id=a.id) AS "categoryCode",
           NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id
             AND t.status IN ('assigned','arrived','in_progress')) AND
           (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=a.id) OR
@@ -537,12 +541,17 @@ export class Booking {
     if (!result.rowCount) throw new ConflictException('Driver and vehicle approval required.');
   }
 
+  private async requireCategory(client:PoolClient,code:string,driverId:string){
+    if(!(await client.query('SELECT 1 FROM yamu.driver_checks WHERE driver_id=$1 AND category_code=$2',[driverId,code])).rowCount)throw new ConflictException('Driver vehicle category does not match the ride.');
+  }
+
   async offer(actor: Actor, tripId: string, driverId: string) {
     this.requireRole(actor, 'dispatcher');
     return this.db.transaction(async client => {
       const trip = await this.get(tripId, client, true);
       if (trip.status !== 'requested') throw new ConflictException('This ride is no longer waiting.');
       await this.requireVerified(client, driverId);
+      await this.requireCategory(client,trip.category_code,driverId);
       const offline=await client.query(`SELECT 1 FROM yamu.driver_tracking d WHERE d.driver_id=$1 AND
         (NOT d.enabled OR NOT EXISTS(SELECT FROM yamu.driver_presence p WHERE p.driver_id=$1 AND p.captured_at>clock_timestamp()-interval '30 seconds'))`,[driverId]);
       if(offline.rowCount)throw new ConflictException('This driver is offline.');
@@ -574,10 +583,10 @@ export class Booking {
     this.requireRole(actor, 'driver');
     return (await this.db.pool.query(
       `SELECT sr.pickup_at AS "pickupAt",o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",clock_timestamp() AS "serverTime",
-              q.pickup,q.dropoff,q.map_details AS "mapDetails",q.fare_minor AS "fareMinor", 'LKR' AS currency
+              q.pickup,q.dropoff,q.category_code AS "categoryCode",q.category_name AS "categoryName",q.map_details AS "mapDetails",q.fare_minor AS "fareMinor", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
        LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
-       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')}
+       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=o.driver_id AND dc.category_code=q.category_code)
          AND (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=$1) OR
            EXISTS(SELECT FROM yamu.driver_tracking d JOIN yamu.driver_presence p ON p.driver_id=d.driver_id
              WHERE d.driver_id=$1 AND d.enabled AND p.captured_at>clock_timestamp()-interval '30 seconds'))
@@ -618,6 +627,7 @@ export class Booking {
         if (offer.accepted_at && trip.driver_id === actor.id && trip.status !== 'cancelled') return this.snapshot(trip, actor);
         if (trip.status !== 'requested') throw new ConflictException('This ride has already been taken or closed.');
         await this.requireVerified(client, actor.id);
+        await this.requireCategory(client,trip.category_code,actor.id);
         const offline=await client.query(`SELECT 1 FROM yamu.driver_tracking d WHERE d.driver_id=$1 AND
           (NOT d.enabled OR NOT EXISTS(SELECT FROM yamu.driver_presence p WHERE p.driver_id=$1 AND p.captured_at>clock_timestamp()-interval '30 seconds'))`,[actor.id]);
         if(offline.rowCount)throw new ConflictException('Go online again before accepting a ride.');
