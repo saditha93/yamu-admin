@@ -455,20 +455,29 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   }
 
   return <div className="workspace">
-    <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
-    <div className="dispatch-layout">
-      <nav className="dispatch-nav" aria-label="Dispatch sections">
-        <a href="#overview" aria-current={section==='overview'?'page':undefined}><Glyph name="dashboard"/>Overview</a>
-        <a href="#analytics" aria-current={section==='analytics'?'page':undefined}><Glyph name="chart"/>Analytics</a>
-        <a href="#rides" aria-current={section==='rides'?'page':undefined}><Glyph name="route"/>Recent rides</a>
-        <a href="#drivers" aria-current={section==='drivers'?'page':undefined}><Glyph name="car"/>Drivers</a>
-        <a href="#scheduled" aria-current={section==='scheduled'?'page':undefined}><Glyph name="calendar"/>Scheduled rides</a>
-        <a href="#pricing" aria-current={section==='pricing'?'page':undefined}><Glyph name="cash"/>Pricing and promotions</a>
-        <a href="#finance" aria-current={section==='finance'?'page':undefined}><Glyph name="chart"/>Finance</a>
-        <a href="#policies" aria-current={section==='policies'?'page':undefined}><Glyph name="settings"/>Dispatch policies</a>
-        <a href="#safety" aria-current={section==='safety'?'page':undefined}><Glyph name="shield"/>Safety and support</a>
-      </nav>
-    <main className="main" id="dispatch-content">
+    <div className="admin-shell">
+      <aside className="admin-sidebar">
+        <Brand/>
+        <nav className="admin-nav-group" aria-label="Dispatch sections">
+          {[
+            {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Scheduled rides','calendar']]},
+            {label:'Fleet and trust',links:[['drivers','Drivers','car'],['safety','Safety and support','shield']]},
+            {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Dispatch policies','settings']]},
+          ].map(group=><div className="admin-nav-group" key={group.label}>
+            <span className="admin-nav-label">{group.label}</span>
+            {group.links.map(([id,label,icon])=><a className={'admin-nav-btn'+(section===id?' active':'')} href={'#'+id} key={id} aria-current={section===id?'page':undefined}>
+              <span className="nav-left"><Glyph name={icon as keyof typeof icons}/>{label}</span>
+            </a>)}
+          </div>)}
+        </nav>
+      </aside>
+      <div className="admin-main">
+        <header className="admin-topbar">
+          <div className="admin-topbar-title"><strong>Dispatch console</strong></div>
+          <div className="header-actions">{environment!=='production'&&<span className="environment">{environment}</span>}
+            <button className="secondary" onClick={onSignOut}>Sign out</button></div>
+        </header>
+        <main className="admin-content" id="dispatch-content">
       {section==='overview'&&<section aria-labelledby="overview-title">
       <div className="page-title"><h1 id="overview-title">Overview</h1>
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}><Glyph name="refresh"/> Refresh</button></div></div>
@@ -600,7 +609,8 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {label:'Support and reviews',icon:'support',content:<Support request={(path,body)=>call(auth,path,body)} embedded/>},
         ]}/>
       </section>}
-    </main>
+        </main>
+      </div>
     </div>
   </div>;
 }
