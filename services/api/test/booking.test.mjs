@@ -752,17 +752,17 @@ test('push registrations are private, role-bound, replaceable and removable only
 
 test('offer, assignment, arrival and cancellation pushes respect leases, stale state and sign-out',async()=>{
   const tokens={rider:'r'.repeat(64),driver:'d'.repeat(64),driver2:'e'.repeat(64)};
-  for (const [name,token] of Object.entries(tokens)) await call(name,'/v1/push/register',{role:name.replace('2',''),token});
+  for (const [name,token] of Object.entries(tokens)) await call(name,'/v1/push/register',{role:name.replace('2',''),token,language:name==='rider'?'si':name==='driver'?'ta':'en'});
   const ride=(await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body.id;
   const offer=async driver=> (await call('dispatcher','/v1/admin/trips/'+ride+'/offers',{driverId:ids[driver]})).body;
   const first=await offer('driver');
-  const claim='SELECT * FROM public.yamu_claim_push()';
+  const claim='SELECT * FROM public.yamu_claim_localized_push()';
   const worker=new pg.Client({connectionString:database});
   await worker.connect();
   try {
     const jobs=(await Promise.all([db.query(claim),worker.query(claim)])).flatMap(r=>r.rows);
     assert.equal(jobs.length,1); assert.equal(jobs[0].token,tokens.driver);
-    assert.equal(jobs[0].kind,'offer');
+    assert.equal(jobs[0].kind,'offer');assert.equal(jobs[0].language,'ta');
     await db.query("UPDATE yamu.push_jobs SET available=now()-interval '1 second'");
     const retry=(await db.query(claim)).rows[0];
     assert.equal(retry.attempt,2);
