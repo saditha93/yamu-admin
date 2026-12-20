@@ -253,3 +253,5 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .dispatch-group > h1, .page-title + .panels { margin-bottom: 1rem; }
 .page-title + .panels { margin-top: 1.25rem; }
 .summary-link { display: inline-flex; align-items: center; gap: .55rem; padding: .65rem .9rem; border-radius: var(--radius-sm); color: var(--ink); background: var(--grad-amber); font-weight: 750; text-decoration: none; }
+
+.section-tab-panel > details > summary { display: none; }

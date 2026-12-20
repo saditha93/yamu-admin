@@ -271,6 +271,10 @@ function Matching({ auth }: { auth: SupabaseClient }) {
 
 function SectionTabs({id,label,tabs}:{id:string;label:string;tabs:{label:string;icon:keyof typeof icons;content:ReactNode}[]}){
   const [selected,setSelected]=useState(0);
+  const openPanel=useCallback((panel:HTMLDivElement|null)=>{
+    const disclosure=panel?.querySelector<HTMLDetailsElement>(':scope > details');
+    if(disclosure)disclosure.open=true;
+  },[]);
   return <>
     <div className="section-tabs" role="tablist" aria-label={label}>
       {tabs.map((tab,index)=><button key={tab.label} type="button" id={id+'-tab-'+index}
@@ -282,7 +286,7 @@ function SectionTabs({id,label,tabs}:{id:string;label:string;tabs:{label:string;
           document.getElementById(id+'-tab-'+target)?.focus();
         }}><Glyph name={tab.icon}/>{tab.label}</button>)}
     </div>
-    <div id={id+'-panel'} role="tabpanel" aria-labelledby={id+'-tab-'+selected} key={selected} className="section-tab-panel">
+    <div id={id+'-panel'} role="tabpanel" aria-labelledby={id+'-tab-'+selected} key={selected} className="section-tab-panel" ref={openPanel}>
       {tabs[selected].content}
     </div>
   </>;
@@ -517,9 +521,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       </section>}
       {section==='pricing'&&<section className="dispatch-group" aria-labelledby="pricing-heading">
         <h1 id="pricing-heading">Pricing and promotions</h1>
-        <Categories request={(path,body)=>call(auth,path,body)}/>
-        <MapRates auth={auth} />
-        <Promotions request={(path,body)=>call(auth,path,body)}/>
+        <SectionTabs id="pricing-views" label="Pricing views" tabs={[
+          {label:'Vehicle categories',icon:'car',content:<Categories request={(path,body)=>call(auth,path,body)}/>},
+          {label:'Map fares',icon:'mapPin',content:<MapRates auth={auth}/>},
+          {label:'Promotions and referrals',icon:'cash',content:<Promotions request={(path,body)=>call(auth,path,body)}/>},
+        ]}/>
       </section>}
       {section==='finance'&&<section className="dispatch-group" aria-labelledby="finance-heading">
         <h1 id="finance-heading">Finance</h1>
@@ -527,19 +533,23 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       </section>}
       {section==='policies'&&<section className="dispatch-group" aria-labelledby="policies-heading">
         <h1 id="policies-heading">Dispatch policies</h1>
-        <Matching auth={auth} />
-        <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
-        <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{
+        <SectionTabs id="policy-views" label="Dispatch policy views" tabs={[
+          {label:'Driver offers',icon:'zap',content:<Matching auth={auth}/>},
+          {label:'Waiting and cancellation',icon:'clock',content:<PickupPolicy request={(path,body)=>call(auth,path,body)}/>},
+          {label:'Simultaneous rides',icon:'route',content:<ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{
             const position=trips.findIndex(trip=>trip.id===id);
             setSearch('');setFilter('all');changePage(position<0?1:Math.floor(position/pageSize)+1);
             setSelectedId(id);window.location.hash='rides';
-          }}/>
-        <PlaceSettings request={(path, body) => call(auth, path, body)} />
+          }}/>},
+          {label:'Saved places',icon:'mapPin',content:<PlaceSettings request={(path,body)=>call(auth,path,body)}/>},
+        ]}/>
       </section>}
       {section==='safety'&&<section className="dispatch-group" aria-labelledby="safety-heading">
         <h1 id="safety-heading">Safety and support</h1>
-        <Safety request={(path,body)=>call(auth,path,body)} />
-        <Support request={(path, body) => call(auth, path, body)} />
+        <SectionTabs id="safety-views" label="Safety and support views" tabs={[
+          {label:'Safety and SOS',icon:'shield',content:<Safety request={(path,body)=>call(auth,path,body)}/>},
+          {label:'Support and reviews',icon:'support',content:<Support request={(path,body)=>call(auth,path,body)} embedded/>},
+        ]}/>
       </section>}
     </main>
     </div>

@@ -72,8 +72,9 @@ function Inbox({ request }: { request: Request }) {
   </section>;
 }
 
-export function Support({ request }: { request: Request }) {
+export function Support({embedded=false, request }: {embedded?:boolean; request: Request }) {
   const [open, setOpen] = useState(false);
+  if(embedded)return <div className="surface matching"><Inbox request={request}/></div>;
   return <details className="surface matching" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Ride support &amp; driver reviews</summary>
     {open && <Inbox request={request} />}
