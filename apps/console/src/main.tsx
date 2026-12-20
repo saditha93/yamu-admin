@@ -315,11 +315,54 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
-const dispatchPages=['overview','rides','drivers','scheduled','pricing','finance','policies','safety'] as const;
+const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety'] as const;
 type DispatchPage=typeof dispatchPages[number];
 function dispatchPage():DispatchPage{
   const page=window.location.hash.slice(1);
   return dispatchPages.find(item=>item===page)??'overview';
+}
+
+function Loading({label}:{label:string}){
+  return <div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>{label}</p></div>;
+}
+
+function Analytics({trips}:{trips:Trip[]}){
+  const completed=trips.filter(trip=>trip.status==='completed');
+  const cancelled=trips.filter(trip=>trip.status==='cancelled');
+  const active=trips.length-completed.length-cancelled.length;
+  const groups=[
+    {label:'Completed',count:completed.length,color:'var(--vivid-emerald)'},
+    {label:'In progress or waiting',count:active,color:'var(--vivid-sky)'},
+    {label:'Cancelled',count:cancelled.length,color:'var(--vivid-coral)'},
+  ];
+  const categories=new Map<string,number>();
+  for(const trip of trips){
+    const category=trip.categoryName??'Standard taxi';
+    categories.set(category,(categories.get(category)??0)+1);
+  }
+  return <>
+    <p>Showing the latest {trips.length} rides in dispatch.</p>
+    {!!trips.length&&<SectionTabs id="analytics-views" label="Analytics views" tabs={[
+      {label:'Ride outcomes',icon:'chart',content:<section className="surface matching analytics-chart">
+        <h2>Ride outcomes</h2>
+        {groups.map(group=><div key={group.label}><div><strong>{group.label}</strong><span>{group.count}</span></div>
+          <div className="analytics-bar" aria-hidden="true"><span style={{width:(group.count/trips.length*100)+'%',background:group.color}}/></div>
+        </div>)}
+      </section>},
+      {label:'Vehicle categories',icon:'car',content:<section className="surface matching analytics-chart">
+        <h2>Rides by vehicle category</h2>
+        {[...categories].sort((a,b)=>b[1]-a[1]).map(([name,count])=><div key={name}>
+          <div><strong>{name}</strong><span>{count}</span></div>
+          <div className="analytics-bar" aria-hidden="true"><span style={{width:(count/trips.length*100)+'%',background:'var(--vivid-violet)'}}/></div>
+        </div>)}
+      </section>},
+      {label:'Cash fares',icon:'cash',content:<section className="surface matching analytics-chart">
+        <h2>Cash fares on completed rides</h2>
+        <strong>{currency.format(completed.filter(trip=>trip.cashRecordedAt).reduce((total,trip)=>total+trip.fareMinor,0)/100)}</strong>
+        <p>{completed.filter(trip=>trip.cashRecordedAt).length} completed rides with recorded cash</p>
+      </section>},
+    ]}/>}
+  </>;
 }
 
 function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
@@ -416,6 +459,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
     <div className="dispatch-layout">
       <nav className="dispatch-nav" aria-label="Dispatch sections">
         <a href="#overview" aria-current={section==='overview'?'page':undefined}><Glyph name="dashboard"/>Overview</a>
+        <a href="#analytics" aria-current={section==='analytics'?'page':undefined}><Glyph name="chart"/>Analytics</a>
         <a href="#rides" aria-current={section==='rides'?'page':undefined}><Glyph name="route"/>Recent rides</a>
         <a href="#drivers" aria-current={section==='drivers'?'page':undefined}><Glyph name="car"/>Drivers</a>
         <a href="#scheduled" aria-current={section==='scheduled'?'page':undefined}><Glyph name="calendar"/>Scheduled rides</a>
@@ -431,6 +475,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
         <a className="summary-link" href="#rides">Open recent rides <Glyph name="route"/></a>
+      </section>}
+      {section==='analytics'&&<section className="dispatch-group" aria-labelledby="analytics-title">
+        <h1 id="analytics-title">Analytics</h1>
+        {connectionError&&<p className="error" role="alert">{connectionError}</p>}
+        {data?<Analytics trips={trips}/>:!connectionError&&<Loading label="Loading analytics…"/>}
       </section>}
       {section==='rides'&&<section aria-labelledby="dispatch-rides-title">
       <div className="page-title"><h1 id="dispatch-rides-title">Ride dispatch</h1><button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button></div>
@@ -449,7 +498,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
               <div><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
-          </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}
+          </li>)}</ul> : <>{data||connectionError?<p className="empty">{data?'No rides in this view.':'Refresh to try again.'}</p>:<Loading label="Loading rides…"/>}</>}
           {!!shown.length&&<nav className="queue-pages" aria-label="Recent rides pages">
             <p role="status">{first+1}–{first+visibleRides.length} of {shown.length} recent rides</p>
             <div><button className="secondary" disabled={currentPage===1} onClick={()=>changePage(currentPage-1)}>Previous</button>
@@ -507,7 +556,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <h1 id="drivers-heading">Drivers</h1>
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">
-            {!data?<p role="status">Loading drivers…</p>:!data.drivers.length?<p>No drivers available.</p>:
+            {!data?<Loading label="Loading drivers…"/>:!data.drivers.length?<p>No drivers available.</p>:
               <ul className="driver-status-list">{data.drivers.map(driver=><li key={driver.id}>
                 <strong>{driver.displayName}</strong><span className="status">{driver.online?'Online':driver.available?'Manual dispatch only':'Offline or on trip'}</span>
               </li>)}</ul>}
