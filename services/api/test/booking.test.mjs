@@ -1105,3 +1105,23 @@ test('pickup waiting is frozen at arrival, charged once, and early no-show is re
  assert.equal((await call('dispatcher',settings,{action:'waive',tripId:last.booked.id,reason:'QA cancellation waiver'})).status,200);
  await call('dispatcher',settings,{...policy,freeMinutes:5,noShowMinutes:10,waitMinor:0,cancelMinor:0});
 });
+
+test('explicit additional passenger bookings are isolated and limited to three active slots',async()=>{
+ assert.equal((await call('rider','/v1/admin/concurrent-rides')).status,403);
+ assert.equal((await call('dispatcher','/v1/admin/concurrent-rides',{action:'policy',maxRides:3})).status,200);
+ const first=await call('rider2','/v1/trips',{quoteId:await makeQuote('rider2')});
+ assert.equal(first.status,200);
+ const quotes=await Promise.all([1,2,3].map(()=>makeQuote('rider2')));
+ assert.equal((await call('rider2','/v1/trips',{quoteId:quotes[0],additionalRide:true})).status,409);
+ const requests=await Promise.all(quotes.map((quoteId,i)=>call('rider2','/v1/trips',{quoteId,additionalRide:true,guestName:'Guest '+['One','Two','Three'][i]})));
+ assert.deepEqual(requests.map(r=>r.status).sort(),[200,200,409]);
+ const active=(await call('rider2','/v1/trips/active')).body;
+ assert.equal(active.trips.length,3);
+ assert.equal(active.trip.id,first.body.id);
+ assert.equal(new Set(active.trips.map(t=>t.id)).size,3);
+ const other=active.trips.find(t=>t.id!==first.body.id);
+ assert.equal((await call('rider','/v1/trips/'+other.id)).status,404);
+ assert.equal((await call('rider2','/v1/trips/'+other.id+'/cancel',{reason:'Plans changed'})).status,200);
+ assert.equal((await call('rider2','/v1/trips/active')).body.trips.length,2);
+ for(const trip of active.trips.filter(t=>t.id!==other.id))await call('rider2','/v1/trips/'+trip.id+'/cancel',{reason:'Plans changed'});
+});

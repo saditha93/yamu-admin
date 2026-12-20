@@ -11,6 +11,7 @@ import { Database } from './database.js';
 type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
 type Action = 'arrive' | 'start' | 'complete' | 'cancel' | 'no-show';
 type Trip = {
+  rider_slot:number;
   arrived_at: Date|null; pickup_policy: {free_minutes:number;no_show_minutes:number;wait_minor:number;cancel_minor:number}|null; waiting_minor:number; cancellation_minor:number;
   guest_name: string | null;
   category_code:string; category_name:string; pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
@@ -75,7 +76,7 @@ export class Booking {
 
   private snapshot(trip: Trip, actor: Actor) {
     return {
-      id: trip.id,categoryCode:trip.category_code,categoryName:trip.category_name,
+      id: trip.id,riderSlot:trip.rider_slot,categoryCode:trip.category_code,categoryName:trip.category_name,
       ...(trip.guest_name && ['requested', 'assigned', 'arrived', 'in_progress'].includes(trip.status)
         ? { guestName: trip.guest_name } : {}),
       ...(trip.pickup_at ? {pickupAt:trip.pickup_at} : {}),
@@ -241,11 +242,12 @@ export class Booking {
         SELECT id,version,NULL,'cancelled' FROM expired`, [riderId,tripId]);
   }
 
-  async book(actor: Actor, quoteId: string, guestName?: string) {
+  async book(actor: Actor, quoteId: string, guestName?: string, additionalRide=false) {
     this.requireRole(actor, 'rider');
     await this.expireSearches(actor.id);
     try {
       return await this.db.transaction(async client => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,25))',[actor.id]);
         const quote = await client.query(
           'SELECT id,route_id,map_details FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
         );
@@ -255,10 +257,17 @@ export class Booking {
         const existing = await client.query<{ id: string }>('SELECT id FROM yamu.trips WHERE quote_id = $1', [quoteId]);
         if (existing.rows[0]) return this.snapshot(await this.get(existing.rows[0].id, client), actor);
 
+        const slots=await client.query<{rider_slot:number}>(`SELECT rider_slot FROM yamu.trips WHERE rider_id=$1 AND status IN ('requested','assigned','arrived','in_progress')`,[actor.id]);
+        const limit=(await client.query('SELECT max_rides FROM yamu.concurrent_policy FOR SHARE')).rows[0].max_rides;
+        if(slots.rows.length>=limit)throw new ConflictException('Active booking limit reached.');
+        if(slots.rowCount&&!additionalRide)throw new ConflictException('You already have an active ride.');
+        if(slots.rowCount&&!guestName)throw new ConflictException('Enter the additional passenger name.');
+        const slot=[1,2,3].find(number=>!slots.rows.some(row=>row.rider_slot===number));
+        if(!slot)throw new ConflictException('You can have up to three active rides.');
         const inserted = await client.query<{ id: string }>(
-          `INSERT INTO yamu.trips (quote_id,rider_id,guest_name)
-           SELECT q.id,q.rider_id,$2 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
-           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null],
+          `INSERT INTO yamu.trips (quote_id,rider_id,guest_name,rider_slot)
+           SELECT q.id,q.rider_id,$2,$3 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
+           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null,slot],
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
@@ -374,8 +383,10 @@ export class Booking {
     if (actor.role === 'dispatcher') throw new ForbiddenException();
     const result = await this.db.pool.query<Trip>(tripSelect +
       ` WHERE t.status IN ('requested','assigned','arrived','in_progress')
-        AND (t.rider_id = $1 OR t.driver_id = $1) LIMIT 1`, [actor.id]);
-    return { trip: result.rows[0] ? this.snapshot(result.rows[0], actor) : null };
+        AND (t.rider_id = $1 OR t.driver_id = $1) ORDER BY t.rider_slot,t.id LIMIT 3`, [actor.id]);
+    const trips=result.rows.map(trip=>this.snapshot(trip,actor));
+    const maxRides=actor.role==='rider'?(await this.db.pool.query('SELECT max_rides FROM yamu.concurrent_policy')).rows[0].max_rides:1;
+    return { trip: trips[0]??null, ...(actor.role==='rider'?{trips,maxRides}: {}) };
   }
 
   async receipts(actor: Actor) {
@@ -534,6 +545,7 @@ export class Booking {
        ORDER BY o.declined_at`, [waiting])).rows : [];
     return result.rows.map(trip => ({
       ...this.snapshot(trip, actor),
+      riderId:trip.rider_id,
       ...(trip.status === 'requested' ? { declinedDrivers: declined.filter(d => d.trip_id === trip.id)
         .map(({id,name}) => ({id,name})) } : {}),
     }));

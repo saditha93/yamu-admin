@@ -1,3 +1,4 @@
+import {ConcurrentRides} from './ConcurrentRides';
 import {PickupPolicy} from './PickupPolicy';
 import {Finance} from './Finance';
 import {Categories} from './Categories';
@@ -312,6 +313,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <Categories request={(path,body)=>call(auth,path,body)}/>
       <Finance request={(path,body)=>call(auth,path,body)}/>
       <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
+      <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{setSelectedId(id);setFeedback(undefined);setDriverId('');}}/>
       <MapRates auth={auth} />
       <PlaceSettings request={(path, body) => call(auth, path, body)} />
       <div className="panels">
