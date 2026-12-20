@@ -1061,3 +1061,47 @@ test('commission receipts and immutable settlements reconcile without duplicate 
  assert.equal((await call('dispatcher',path,adjustment)).status,200);
  assert.equal((await call('driver2','/v1/finance')).body.balance.balanceMinor,100);
 });
+
+test('pickup waiting is frozen at arrival, charged once, and early no-show is rejected',async()=>{
+ const settings='/v1/admin/pickup-policy';
+ assert.equal((await call('rider',settings)).status,403);
+ const policy={action:'policy',freeMinutes:1,noShowMinutes:3,waitMinor:500,cancelMinor:15000};
+ assert.equal((await call('dispatcher',settings,policy)).status,200);
+ async function arrive(){
+  const quoteId=await makeQuote('rider2');
+  const booked=await call('rider2','/v1/trips',{quoteId});
+  assert.equal(booked.status,200);
+  await call('driver2','/v1/drivers/me/presence',{point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+  const offer=await call('dispatcher','/v1/admin/trips/'+booked.body.id+'/offers',{driverId:ids.driver2});
+  assert.equal(offer.status,200);
+  assert.equal((await call('driver2','/v1/offers/'+offer.body.id+'/accept',{})).status,200);
+  const path='/v1/trips/'+booked.body.id;
+  assert.equal((await call('driver2',path+'/arrive',{})).status,200);
+  return {booked:booked.body,path};
+ }
+ const {booked,path}=await arrive();
+ assert.equal((await call('driver2',path+'/no-show',{})).status,409);
+ await db.query("UPDATE yamu.trips SET arrived_at=now()-interval '2 minutes 10 seconds' WHERE id=$1",[booked.id]);
+ const first=(await call('driver2',path)).body.arrivedAt;
+ assert.equal((await call('driver2',path+'/arrive',{})).body.arrivedAt,first);
+ await call('dispatcher',settings,{...policy,waitMinor:900});
+ let pin=(await call('rider2',path)).body.pickupPin;
+ const started=await call('driver2',path+'/start',{pin});
+ assert.equal(started.body.waitingMinor,500);
+ assert.equal(started.body.fareMinor,booked.fareMinor+500);
+ assert.equal((await call('driver2',path+'/start',{pin})).body.waitingMinor,500);
+ assert.equal((await call('driver2',path+'/complete',{})).body.fareMinor,booked.fareMinor+500);
+ const next=await arrive();
+ await db.query("UPDATE yamu.trips SET arrived_at=now()-interval '4 minutes' WHERE id=$1",[next.booked.id]);
+ assert.equal((await call('rider2',next.path+'/no-show',{})).status,404);
+ const noShow=await call('driver2',next.path+'/no-show',{});
+ assert.equal(noShow.body.status,'cancelled');
+ assert.equal(noShow.body.cancellationMinor,15000);
+ assert.equal((await call('driver2',next.path+'/no-show',{})).body.cancellationMinor,15000);
+ assert.equal((await call('dispatcher',settings,{action:'waive',tripId:next.booked.id,reason:'QA waiver'})).status,200);
+ assert.equal((await call('rider2',next.path)).body.cancellationMinor,0);
+ const last=await arrive();
+ assert.equal((await call('rider2',last.path+'/cancel',{reason:'Plans changed'})).body.cancellationMinor,15000);
+ assert.equal((await call('dispatcher',settings,{action:'waive',tripId:last.booked.id,reason:'QA cancellation waiver'})).status,200);
+ await call('dispatcher',settings,{...policy,freeMinutes:5,noShowMinutes:10,waitMinor:0,cancelMinor:0});
+});

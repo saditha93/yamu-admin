@@ -9,8 +9,9 @@ import { Actor, Role } from './auth.js';
 import { Database } from './database.js';
 
 type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Action = 'arrive' | 'start' | 'complete' | 'cancel';
+type Action = 'arrive' | 'start' | 'complete' | 'cancel' | 'no-show';
 type Trip = {
+  arrived_at: Date|null; pickup_policy: {free_minutes:number;no_show_minutes:number;wait_minor:number;cancel_minor:number}|null; waiting_minor:number; cancellation_minor:number;
   guest_name: string | null;
   category_code:string; category_name:string; pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   cancellation_reason: string | null;
@@ -40,7 +41,7 @@ const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() 
 const scheduleWindow = `(SELECT json_build_object('leadMinutes',lead_minutes,'horizonDays',horizon_days,
   'serverTime',clock_timestamp()) FROM yamu.service_routes r WHERE r.id=quotes.route_id AND r.enabled
   AND r.auto_offer AND r.schedule_enabled) AS schedule`;
-const tripSelect = `SELECT t.*,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, coalesce(rev.fare_minor,q.fare_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
+const tripSelect = `SELECT t.*,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, (coalesce(rev.fare_minor,q.fare_minor)+t.waiting_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
@@ -79,11 +80,12 @@ export class Booking {
         ? { guestName: trip.guest_name } : {}),
       ...(trip.pickup_at ? {pickupAt:trip.pickup_at} : {}),
       ...(trip.status === 'requested' ? { searchUntil: new Date(trip.updated_at.getTime() + 300000), serverTime: new Date() } : {}),
-      ...(trip.cancellation_reason && actor.role !== 'driver' ? { cancellationReason: trip.cancellation_reason } : {}),
+      ...(trip.cancellation_reason && (actor.role !== 'driver'||trip.cancellation_reason==='Passenger no-show') ? { cancellationReason: trip.cancellation_reason } : {}),
       ...(trip.map_details ? { mapDetails: trip.map_details } : {}),
       pickup: trip.pickup,
       dropoff: trip.dropoff,
-      fareMinor: trip.fare_minor,
+      fareMinor: trip.fare_minor, waitingMinor:trip.waiting_minor,cancellationMinor:trip.cancellation_minor,
+      ...(trip.arrived_at && trip.pickup_policy ? {arrivedAt:trip.arrived_at,pickupPolicy:trip.pickup_policy,...(trip.status==='arrived'?{serverTime:new Date()}:{})} : {}),
       currency: 'LKR',
       status: trip.status,
       version: trip.version,
@@ -294,7 +296,7 @@ export class Booking {
     const saved=await this.db.pool.query(`INSERT INTO yamu.route_revisions(trip_id,actor_id,base_version,details,fare_minor,dropoff)
       VALUES($1,$2,$3,$4,$5,$6) RETURNING id,expires_at AS "expiresAt"`,
       [id,actor.id,trip.version,revised,fareMinor,input.dropoff.latitude.toFixed(5)+', '+input.dropoff.longitude.toFixed(5)]);
-    return {...saved.rows[0],fareMinor,previousFareMinor:trip.fare_minor,meters:road.meters,durationSeconds:road.durationSeconds};
+    return {...saved.rows[0],fareMinor:fareMinor+trip.waiting_minor,previousFareMinor:trip.fare_minor,meters:road.meters,durationSeconds:road.durationSeconds};
   }
 
   async confirmRoute(actor:Actor,id:string,revision:string) {
@@ -680,14 +682,20 @@ export class Booking {
     }
     const result = await this.db.transaction(async client => {
       const trip = await this.get(tripId, client, true);
-      if (action === 'cancel') {
+      if(action==='no-show'){
+        if(actor.role!=='driver'||actor.id!==trip.driver_id)throw new NotFoundException('Ride not found.');
+        if(trip.status==='cancelled'&&trip.cancellation_reason==='Passenger no-show')return this.snapshot(trip,actor);
+        if(trip.status!=='arrived'||!trip.arrived_at||!trip.pickup_policy||Date.now()-trip.arrived_at.getTime()<trip.pickup_policy.no_show_minutes*60000)throw new ConflictException('Wait until the no-show period ends.');
+        await client.query("UPDATE yamu.trips SET cancellation_reason='Passenger no-show',cancellation_minor=$2 WHERE id=$1",[trip.id,trip.pickup_policy.cancel_minor]);
+        await this.setStatus(client,trip,actor,'cancelled');
+      } else if (action === 'cancel') {
         if (actor.id !== trip.rider_id && actor.role !== 'dispatcher') throw new NotFoundException('Ride not found.');
         if (trip.status === 'cancelled') return this.snapshot(trip, actor);
         if (!['requested', 'assigned', 'arrived'].includes(trip.status)) {
           throw new ConflictException('Contact dispatch for help with this ride.');
         }
-        await client.query('UPDATE yamu.trips SET cancellation_reason=$2 WHERE id=$1',
-          [trip.id,reason ?? (actor.role === 'dispatcher' ? 'Cancelled by dispatch' : 'Other')]);
+        await client.query('UPDATE yamu.trips SET cancellation_reason=$2,cancellation_minor=$3 WHERE id=$1',
+          [trip.id,reason ?? (actor.role === 'dispatcher' ? 'Cancelled by dispatch' : 'Other'),actor.role==='rider'&&trip.status==='arrived'&&reason==='Plans changed'?(trip.pickup_policy?.cancel_minor??0):0]);
         await this.setStatus(client, trip, actor, 'cancelled');
       } else {
         if (actor.role !== 'driver' || actor.id !== trip.driver_id) throw new NotFoundException('Ride not found.');
@@ -708,6 +716,11 @@ export class Booking {
           }
         }
         if(action==='complete' && trip.completed_stops<(trip.map_details?.stops?.length??0))throw new ConflictException('Complete the remaining stops first.');
+        if(action==='arrive')await client.query('UPDATE yamu.trips SET arrived_at=clock_timestamp(),pickup_policy=(SELECT to_jsonb(p) FROM yamu.pickup_policy p) WHERE id=$1',[trip.id]);
+        if(action==='start'&&trip.arrived_at&&trip.pickup_policy){
+          const minutes=Math.max(0,Math.min(trip.pickup_policy.no_show_minutes,Math.floor((Date.now()-trip.arrived_at.getTime())/60000))-trip.pickup_policy.free_minutes);
+          await client.query('UPDATE yamu.trips SET waiting_minor=$2 WHERE id=$1',[trip.id,minutes*trip.pickup_policy.wait_minor]);
+        }
         await this.setStatus(client, trip, actor, to);
         if (action === 'complete') {
           await client.query('INSERT INTO yamu.cash_receipts (trip_id,driver_id,fare_minor) VALUES ($1,$2,$3)', [trip.id, actor.id, trip.fare_minor]);

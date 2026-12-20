@@ -1,3 +1,4 @@
+import {PickupPolicyController} from './pickup-policy.js';
 import {FinanceController} from './finance.js';
 import {CategoriesController,categoryCode} from './categories.js';
 import {SafetyController} from './safety.js';
@@ -214,7 +215,7 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   act(@Req() { actor }: ActorRequest, @Param() params: unknown, @Body() body: unknown) {
     const { id, action } = validate(z.strictObject({
-      id: z.uuid(), action: z.enum(['arrive', 'start', 'complete', 'cancel']),
+      id: z.uuid(), action: z.enum(['arrive', 'start', 'complete', 'cancel', 'no-show']),
     }), params);
     const pin = action === 'start' ? validate(z.strictObject({ pin: z.string().regex(/^\d{4}$/) }), body).pin : undefined;
     const reason = action === 'cancel' ? validate(z.strictObject({
@@ -224,7 +225,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

@@ -34,7 +34,7 @@ export class FeedbackController {
     const before = parse(z.uuid().optional(),cursor);
     const owner = actor.role==='driver' ? 'driver_id' : 'rider_id';
     const result = await this.db.pool.query(`
-      SELECT t.id,t.status,t.updated_at AS "endedAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,c.fare_minor AS "fareMinor",
+      SELECT t.id,t.status,t.waiting_minor AS "waitingMinor",t.cancellation_minor AS "cancellationMinor",t.updated_at AS "endedAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,c.fare_minor AS "fareMinor",
         c.recorded_at AS "cashRecordedAt",CASE WHEN t.rider_id=$1 THEN t.cancellation_reason END AS "cancellationReason",
         CASE WHEN t.rider_id=$1 AND v.stars IS NOT NULL THEN json_build_object('stars',v.stars,'comment',v.comment) END AS review,
         CASE WHEN s.id IS NOT NULL THEN json_build_object('category',s.category,'status',${caseState},'reply',s.reply) END AS issue
