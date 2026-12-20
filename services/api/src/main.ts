@@ -19,7 +19,7 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { z } from 'zod';
-import { AccountGuard, ActorRequest } from './auth.js';
+import { AccountGuard, ActorRequest, MobileRegistrationController } from './auth.js';
 import { Booking } from './booking.js';
 import { Database } from './database.js';
 
@@ -230,7 +230,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [MobileRegistrationController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

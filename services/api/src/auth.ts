@@ -1,5 +1,5 @@
 import {
-  CanActivate, ExecutionContext, ForbiddenException, Injectable,
+  BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, HttpCode, Injectable, Post, Req,
   ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
@@ -24,12 +24,12 @@ export class AccountGuard implements CanActivate {
     this.jwks = createRemoteJWKSet(new URL(this.issuer + '/.well-known/jwks.json'), { timeoutDuration: 2500 });
   }
 
-  async canActivate(context: ExecutionContext) {
-    const request = context.switchToHttp().getRequest<ActorRequest>();
+  async authenticate(request: Pick<ActorRequest,'headers'>) {
     const token = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) throw new UnauthorizedException('Sign in to continue.');
     let subject: string;
     let assurance: unknown;
+    let methods: unknown;
     try {
       const { payload } = await jwtVerify(token, this.jwks, {
         issuer: this.issuer, audience: 'authenticated', algorithms: ['ES256', 'RS256'],
@@ -37,6 +37,7 @@ export class AccountGuard implements CanActivate {
       });
       subject = z.uuid().parse(payload.sub);
       assurance = payload.aal;
+      methods = payload.amr;
     } catch (error) {
       if (error instanceof errors.JWKSTimeout || error instanceof TypeError) {
         throw new ServiceUnavailableException('Sign-in verification is temporarily unavailable.');
@@ -44,6 +45,12 @@ export class AccountGuard implements CanActivate {
       throw new UnauthorizedException('Your session could not be verified.');
     }
 
+    return {subject,assurance,methods};
+  }
+
+  async canActivate(context: ExecutionContext) {
+    const request=context.switchToHttp().getRequest<ActorRequest>();
+    const {subject,assurance}=await this.authenticate(request);
     const result = await this.db.pool.query<Actor>(
       'SELECT id, role FROM yamu.accounts WHERE id = $1 AND enabled', [subject],
     );
@@ -54,5 +61,27 @@ export class AccountGuard implements CanActivate {
     }
     request.actor = actor;
     return true;
+  }
+}
+
+@Controller('v1/account')
+export class MobileRegistrationController {
+  constructor(private readonly auth:AccountGuard,private readonly db:Database){}
+
+  @Post('register')
+  @HttpCode(200)
+  async register(@Req() request:ActorRequest,@Body() body:unknown){
+    const {subject,methods}=await this.auth.authenticate(request);
+    const proof=z.array(z.object({method:z.string(),timestamp:z.number()})).safeParse(methods);
+    const now=Math.floor(Date.now()/1000);
+    if(!proof.success||!proof.data.some(item=>item.method==='otp'&&item.timestamp<=now+30&&item.timestamp>=now-600)){
+      throw new ForbiddenException('Verify your phone number to register.');
+    }
+    const input=z.strictObject({role:z.enum(['rider','driver']),name:z.string().trim().min(2).max(100)}).safeParse(body);
+    if(!input.success)throw new BadRequestException('Enter your name to continue.');
+    const result=await this.db.pool.query<{registered:boolean}>(
+      'SELECT yamu.register_mobile_account($1,$2,$3) AS registered',[subject,input.data.role,input.data.name]);
+    if(!result.rows[0]?.registered)throw new ForbiddenException('Unable to register this account.');
+    return {role:input.data.role};
   }
 }

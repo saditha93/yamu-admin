@@ -40,6 +40,8 @@ async function makeQuote(actor) {
 
 before(async () => {
   await db.connect();
+  await db.query('CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, phone_confirmed_at timestamptz)');
+
   execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...process.env, DATABASE_URL: database, MIGRATION_DATABASE_URL: database } });
   const tokenPort = await new Promise(resolve => auth.listen(0, '127.0.0.1', () => resolve(auth.address().port)));
   const issuer = `http://127.0.0.1:${tokenPort}/auth/v1`;
@@ -96,6 +98,27 @@ test('checks health, identity, role and dispatcher MFA', async () => {
   assert.equal((await call('dispatcher', '/v1/admin/trips')).status, 200);
   const drivers = await call('dispatcher', '/v1/admin/drivers');
   assert.deepEqual(drivers.body.filter(driver => [ids.driver, ids.driver2].includes(driver.id)).map(driver => driver.displayName), ['driver','driver2']);
+});
+
+test('registration requires recent OTP and a confirmed phone, and preserves an existing role',async()=>{
+  const {port}=auth.address();
+  const id=randomUUID();
+  const sign=async(timestamp)=>new SignJWT({aal:'aal1',amr:[{method:'otp',timestamp}]})
+    .setIssuer(`http://127.0.0.1:${port}/auth/v1`).setAudience('authenticated').setSubject(id).setExpirationTime('10m')
+    .setProtectedHeader({alg:'ES256',kid:'test'}).sign(privateKey);
+  const path='/v1/account/register';
+  const now=Math.floor(Date.now()/1000);
+  const profile={role:'driver',name:'New Driver'};
+  tokens.register=await sign(now);
+  assert.equal((await call('register',path,profile)).status,403);
+  await db.query("INSERT INTO auth.users VALUES($1,'+94770000000',now())",[id]);
+  tokens.register=await sign(now-601);
+  assert.equal((await call('register',path,profile)).status,403);
+  tokens.register=await sign(now);
+  assert.equal((await call('register',path,profile)).status,200);
+  assert.equal((await call('register',path,profile)).status,200);
+  assert.equal((await call('register',path,{...profile,role:'rider'})).status,403);
+  assert.equal((await call('register',path,{...profile,role:'dispatcher'})).status,400);
 });
 
 test('freezes fare, rejects expired quotes and deduplicates simultaneous booking retries', async () => {
