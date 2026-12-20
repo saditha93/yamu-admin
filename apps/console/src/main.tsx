@@ -1,3 +1,4 @@
+import {Finance} from './Finance';
 import {Categories} from './Categories';
 import {Safety} from './Safety';
 import {TripSharing} from './TripSharing';
@@ -308,6 +309,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
       <Matching auth={auth} />
       <Categories request={(path,body)=>call(auth,path,body)}/>
+      <Finance request={(path,body)=>call(auth,path,body)}/>
       <MapRates auth={auth} />
       <PlaceSettings request={(path, body) => call(auth, path, body)} />
       <div className="panels">
