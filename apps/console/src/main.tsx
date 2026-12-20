@@ -61,8 +61,10 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
     body: body ? JSON.stringify(body) : undefined,
   });
   if(response.status===401||response.status===403){window.dispatchEvent(new Event('yamu-dispatch-denied'));throw new DispatchAccessError('Sign in to continue.');}
-  const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.message === 'string' ? result.message : 'Could not load dispatch.');
+  if(response.status>=500)throw new Error('Dispatch is temporarily unavailable. Try again shortly.');
+  const result = await response.json().catch(()=>undefined);
+  if (!response.ok) throw new Error(typeof result?.message === 'string' ? result.message : 'Could not load dispatch.');
+  if(result===undefined)throw new Error('Could not load dispatch. Try again.');
   return result;
 }
 
@@ -126,7 +128,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           }
           if(code==='mfa_challenge_expired'||code==='otp_expired')throw new Error('Verification expired. Wait for a new code and try again.');
           if(error.status===429||code==='over_request_rate_limit')throw new Error('Too many attempts. Wait a minute before trying again.');
-          throw new Error('Authenticator service could not verify your session. Try again. ('+(code??'connection')+')');
+          throw new Error('Authenticator service could not verify your session. Try again.');
         }
         setFactor({ id: factor.id });
         setVerified(true);
@@ -267,6 +269,29 @@ function Matching({ auth }: { auth: SupabaseClient }) {
   </details>;
 }
 
+function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<void>}){
+  const [busy,setBusy]=useState(false);
+  const [feedback,setFeedback]=useState('');
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(busy)return;
+    const reason=String(new FormData(event.currentTarget).get('reason')??'').trim();
+    if(reason.length<3){setFeedback('Enter a waiver reason.');return;}
+    setBusy(true);setFeedback('');
+    try{await waive(reason);setFeedback('Fee waived.');}
+    catch{setFeedback('Could not waive the fee. Refresh the ride and try again.');}
+    finally{setBusy(false);}
+  }
+  return <section className="receipt">
+    <strong>Uncollected cancellation fee · {currency.format((trip.cancellationMinor??0)/100)}</strong>
+    <details><summary>Waive fee</summary><form onSubmit={submit}>
+      <label>Waiver reason<input name="reason" required minLength={3} maxLength={200}/></label>
+      <button className="secondary" disabled={busy}>{busy?'Saving…':'Confirm waiver'}</button>
+    </form></details>
+    {feedback&&<p role="status">{feedback}</p>}
+  </section>;
+}
+
 function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
   const [connectionError, setConnectionError] = useState('');
@@ -379,7 +404,10 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
             {selected.searchUntil && <p>Searching until {time.format(new Date(selected.searchUntil))}</p>}
             {selected.arrivedAt&&<p>Driver arrived · {time.format(new Date(selected.arrivedAt))}</p>}
             {!!selected.waitingMinor&&<p>Waiting fee · {currency.format(selected.waitingMinor/100)}</p>}
-            {!!selected.cancellationMinor&&<p>Uncollected cancellation fee · {currency.format(selected.cancellationMinor/100)} · Ride ID {selected.id}</p>}
+            {!!selected.cancellationMinor&&<CancellationFee key={selected.id} trip={selected} waive={async reason=>{
+              await call(auth,'admin/pickup-policy',{action:'waive',tripId:selected.id,reason});
+              setRefresh(value=>value+1);
+            }}/> }
             {selected.guestName && <p>Guest passenger · {selected.guestName}</p>}
             {selected.pickupIdentity && <dl className="route">
               <div><dt>Driver at assignment</dt><dd>{selected.pickupIdentity.name}</dd></div>
@@ -388,7 +416,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
             </dl>}
             {selected.mapDetails?.pickup && selected.mapDetails.dropoff && <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/dir/?api=1&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude+(selected.mapDetails.stops?.length?'&waypoints='+encodeURIComponent(selected.mapDetails.stops.map(p=>p.latitude+','+p.longitude).join('|')):'')}>View route in Google Maps</a>}
             {selected.mapDetails?.pickup && selected.mapDetails.dropoff && import.meta.env.VITE_GOOGLE_EMBED_KEY && <iframe title="Google Maps ride route" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" style={{width:'100%',height:260,border:0}} src={'https://www.google.com/maps/embed/v1/directions?key='+encodeURIComponent(import.meta.env.VITE_GOOGLE_EMBED_KEY)+'&origin='+selected.mapDetails.pickup.latitude+','+selected.mapDetails.pickup.longitude+'&destination='+selected.mapDetails.dropoff.latitude+','+selected.mapDetails.dropoff.longitude+(selected.mapDetails.stops?.length?'&waypoints='+encodeURIComponent(selected.mapDetails.stops.map(p=>p.latitude+','+p.longitude).join('|')):'')}/>}
-            {selected.mapDetails?.stops?.map((stop,i)=><p key={i}>Stop {i+1} · {stop.latitude.toFixed(5)}, {stop.longitude.toFixed(5)}{i<(selected.completedStops??0)?' · Completed':''}</p>)}
+            {selected.mapDetails?.stops?.map((_,i)=><p key={i}>Stop {i+1}{i<(selected.completedStops??0)?' · Completed':''}</p>)}
             {selected.mapDetails && <p>{(selected.mapDetails.meters/1000).toFixed(3)} km {selected.mapDetails.distanceSource==="road"?"by road":"straight-line"} · {currency.format(selected.mapDetails.baseMinor/100)} base + {currency.format(selected.mapDetails.perKmMinor/100)} per km</p>}
             {['assigned','arrived','in_progress'].includes(selected.status) && <TripSharing key={selected.id} id={selected.id} request={(path,body)=>call(auth,path,body)}/>}
             {selected.status === 'completed' && (selected.cashRecordedAt ?

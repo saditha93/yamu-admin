@@ -17,6 +17,6 @@ export function ConcurrentRides({request,select}:{request:<T>(path:string,body?:
  <button className="primary" disabled={busy}>Save booking limit</button>
  {data.updatedBy&&<p>Updated {new Date(data.updatedAt).toLocaleString()} · {data.updatedBy}</p>}</form>}
  <button disabled={busy} onClick={()=>void load()}>Refresh active groups</button>
- {data?.groups.map(group=><div className="receipt" key={group.riderId}><strong>{group.name} · {group.rides.length} rides</strong>{group.rides.map(ride=><div key={ride.id}><p>{ride.guestName??'Account holder'} · {ride.status} · {ride.id.slice(0,12)}</p><button disabled={busy} onClick={()=>select(ride.id)}>View ride</button>{['requested','assigned','arrived'].includes(ride.status)&&<button disabled={busy} onClick={()=>{if(window.confirm('Cancel this ride?'))void load({action:'cancel',tripId:ride.id});}}>Cancel ride</button>}</div>)}</div>)}
+ {data?.groups.map(group=><div className="receipt" key={group.riderId}><strong>{group.name} · {group.rides.length} rides</strong>{group.rides.map(ride=><div key={ride.id}><p>{ride.guestName??'Account holder'} · {ride.status}</p><button disabled={busy} onClick={()=>select(ride.id)}>View ride</button>{['requested','assigned','arrived'].includes(ride.status)&&<button disabled={busy} onClick={()=>{if(window.confirm('Cancel this ride?'))void load({action:'cancel',tripId:ride.id});}}>Cancel ride</button>}</div>)}</div>)}
  {data?.groups.length===0&&<p>No simultaneous bookings.</p>}</details>;
 }

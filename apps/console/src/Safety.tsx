@@ -17,10 +17,10 @@ export function Safety({request}:{request:Request}){
   }
   const active=items?.filter(item=>!item.resolvedAt)??[];
   return <section className="surface matching" style={{border:active.length?'2px solid #ab3627':undefined}}><h2>Safety &amp; SOS</h2><p role="status">{items?active.length+' active SOS incidents':'Checking safety queue…'}</p>
-    <p>Monitor reported incidents, verify the situation and coordinate assistance. Staging incidents are test records.</p>
+    <p>Monitor reported incidents, verify the situation and coordinate assistance.</p>
     {error&&<p role="alert" className="error">{error}</p>}
     <button className="secondary" onClick={()=>void refresh()}>Refresh incidents</button> <button className="secondary" onClick={()=>setHistory(value=>!value)}>{history?'Hide resolved':'Show resolved'}</button>
-    {(history?items??[]:active).map(item=><article key={item.id} className="receipt"><strong>{item.category} · {item.resolvedAt?'Resolved':item.acknowledgedAt?'Acknowledged':'NEW SOS'}</strong><span>{item.reporter} · {item.role} · {new Date(item.createdAt).toLocaleString()}</span><span>Incident #{item.id.slice(0,8)} {item.tripId?'· Trip #'+item.tripId.slice(0,12):'· No active trip'}</span>
+    {(history?items??[]:active).map(item=><article key={item.id} className="receipt"><strong>{item.category} · {item.resolvedAt?'Resolved':item.acknowledgedAt?'Acknowledged':'NEW SOS'}</strong><span>{item.reporter} · {item.role} · {new Date(item.createdAt).toLocaleString()}</span><span>{item.tripId?'Reported during a ride':'Reported outside a ride'}</span>
     {item.location?<a href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(item.location.latitude+','+item.location.longitude)} target="_blank" rel="noreferrer">Reported location · {new Date(item.location.capturedAt).toLocaleTimeString()}</a>:<span>Device location unavailable</span>}
     {item.owner&&<span>Assigned to {item.owner}</span>}{item.resolvedAt?<span>{item.resolution}</span>:!item.owner?<button className="primary" disabled={busy} onClick={()=>void update(item.id,'acknowledge')}>Acknowledge and assign to me</button>:item.mine&&<><label>Resolution<textarea value={drafts[item.id]??''} maxLength={1000} onChange={e=>setDrafts({...drafts,[item.id]:e.target.value})}/></label><button className="primary" disabled={busy||(drafts[item.id]?.trim().length??0)<3} onClick={()=>void update(item.id,'resolve')}>Resolve incident</button></>}
     </article>)}

@@ -53,7 +53,6 @@ export function Schedules({request}:{request:Request}) {
       {data.items.map(ride=><article key={ride.id}>
         <strong>{date.format(new Date(ride.pickupAt))} · {labels[ride.status]}</strong>
         <p>{ride.pickup} → {ride.dropoff} · {currency.format(ride.fareMinor/100)}</p>
-        <small>Reservation {ride.id.slice(0,8)}</small>
         {ride.reason && <p>{ride.reason}</p>}
         {ride.status==='scheduled' && <footer>
           <button className="primary" disabled={!ride.due || busy} onClick={()=>void refresh({action:'dispatch',id:ride.id})}>Dispatch now</button>

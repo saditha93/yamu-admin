@@ -42,7 +42,7 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
  <label>Amount (LKR)<input name="amount" type="number" step="0.01" required/></label>
  <label>Receipt reference or adjustment reason<input name="reference" required minLength={3} maxLength={200}/></label>
  <button className="primary" disabled={busy}>Record transaction</button></form>)}
- <h3>Recent transactions</h3>{data?.entries.map(e=><p key={e.id}>{data.balances.find(b=>b.driverId===e.driverId)?.name} · {e.kind} · {money(e.amountMinor)} · {e.reference} · {new Date(e.createdAt).toLocaleString()} · Actor {e.actorId} · Receipt {e.id}</p>)}
- <h3>Rate change history</h3>{data?.changes.map((c,i)=><p key={i}>{c.code} · {c.previousBps/100}% → {c.newBps/100}% · {new Date(c.createdAt).toLocaleString()} · Actor {c.actorId}</p>)}
+ <h3>Recent transactions</h3>{data?.entries.map(e=><p key={e.id}>{data.balances.find(b=>b.driverId===e.driverId)?.name} · {e.kind==='payout'?'Platform payout':e.kind==='settlement'?'Cash settlement':'Adjustment'} · {money(e.amountMinor)} · {e.reference} · {new Date(e.createdAt).toLocaleString()}</p>)}
+ <h3>Rate change history</h3>{data?.changes.map((c,i)=><p key={i}>{data.rates.find(rate=>rate.code===c.code)?.name??'Vehicle category'} · {c.previousBps/100}% → {c.newBps/100}% · {new Date(c.createdAt).toLocaleString()}</p>)}
  </details>;
 }
