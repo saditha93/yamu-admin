@@ -60,7 +60,7 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
 }
 
 function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
-  const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string }>();
+  const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string; name?:string }>();
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -69,7 +69,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
     const { data, error } = await auth.auth.mfa.listFactors();
     if (error) throw new Error('Could not check your authenticator. Please sign in again.');
     if (data.totp.length) {
-      setFactor({ id: data.totp[0].id });
+      setFactor({ id: data.totp[0].id, name:data.totp[0].friendly_name });
       return;
     }
     const name = 'Yamu Dispatch ' + environment;
@@ -103,9 +103,22 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
       }
       if (!verified) {
         const { error } = await auth.auth.mfa.challengeAndVerify({
-          factorId: factor.id, code: String(input.get('code')),
+          factorId: factor.id, code: String(input.get('code')).replace(/\s/g,''),
         });
-        if (error) throw new Error('Verification failed. Enter the latest six-digit code and try again.');
+        if (error) {
+          const code=error.code;
+          if (['session_not_found','session_expired','refresh_token_not_found','bad_jwt','no_authorization','mfa_factor_not_found'].includes(code??'') || error.status===401) {
+            await auth.auth.signOut({scope:'local'});
+            setFactor(undefined);setVerified(false);
+            throw new Error('Your sign-in session expired. Enter your email and password again.');
+          }
+          if(code==='mfa_verification_failed'||code==='mfa_verification_rejected'){
+            throw new Error('Code rejected. Use the current code for Yamu Dispatch staging, and check automatic date and time on your phone.');
+          }
+          if(code==='mfa_challenge_expired'||code==='otp_expired')throw new Error('Verification expired. Wait for a new code and try again.');
+          if(error.status===429||code==='over_request_rate_limit')throw new Error('Too many attempts. Wait a minute before trying again.');
+          throw new Error('Authenticator service could not verify your session. Try again. ('+(code??'connection')+')');
+        }
         setFactor({ id: factor.id });
         setVerified(true);
       }
@@ -129,6 +142,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
       <form className="surface access-form" onSubmit={submit}>
         {verified ? <h2>Authenticator verified</h2> : factor ? <>
           <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
+          {!factor.qr&&<p>Use the current code for {factor.name??('Yamu Dispatch '+environment)}.</p>}
           {factor.qr && <div className="enrollment">
             <p>In Google Authenticator, tap <strong>+</strong>, choose <strong>Scan a QR code</strong> and scan this image.</p>
             <img src={factor.qr} alt="QR code for your Yamu Dispatch authenticator" />
@@ -138,7 +152,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
             </details>
           </div>}
           <label>Six-digit authenticator code
-            <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required />
+            <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" maxLength={8} required />
           </label>
         </> : <>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
@@ -384,8 +398,8 @@ function App({ auth }: { auth: SupabaseClient }) {
   const [recoveryError,setRecoveryError]=useState('');
   const signOut=useCallback(()=>{
     sessionStorage.removeItem(activityKey);
-    setState('signed-out');
-    void auth.auth.signOut({scope:'local'});
+    setState('checking');
+    void auth.auth.signOut({scope:'local'}).finally(()=>setState('signed-out'));
   },[auth]);
   const recover=useCallback(async()=>{
     setRecoveryError('');
