@@ -32,9 +32,8 @@ header {
 }
 
 .brand, .header-actions, .refresh, .filters { display: flex; align-items: center; gap: .6rem; }
-.brand img { width: 42px; height: 42px; border-radius: .65rem; object-fit: cover; }
 .brand strong { font-size: 1.35rem; letter-spacing: -.045em; }
-.brand span { padding-left: .55rem; border-left: 1px solid #789890; color: #e0eee9; }
+.brand span:not(.brand-logo-slot) { padding-left: .55rem; border-left: 1px solid #789890; color: #e0eee9; }
 .environment { color: #172b27; background: var(--amber); padding: .2rem .55rem; border-radius: 2rem; text-transform: capitalize; font-size: .8rem; font-weight: 700; }
 
 .main, .access-layout { width: min(1320px, 100%); margin: auto; padding: clamp(1.2rem, 5vw, 4rem); }
@@ -88,7 +87,7 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
 }
 @media (max-width: 420px) {
   .trip-list button { align-items: start; flex-direction: column; }
-  .brand span { display: none; }
+  .brand span:not(.brand-logo-slot) { display: none; }
 }
 
 .enrollment { display: grid; gap: .75rem; min-width: 0; color: var(--muted); }
