@@ -152,8 +152,8 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
   }
 
   return <div className="access">
-    <main className="admin-auth-layout">
-      <section className="admin-auth-showcase">
+    <main className="ent-auth-shell">
+      <section className="ent-showcase">
         <div><Brand/><h1>Admin &amp; Dispatch Gateway</h1></div>
         <div className="security-pillars">
           <div className="security-pillar"><Glyph name="shield"/><div><strong>Two-factor authentication</strong><p>Verify your staff sign-in with a six-digit authenticator code.</p></div></div>
@@ -162,8 +162,8 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
         </div>
         <footer className="admin-auth-footer"><EnvironmentLabel/></footer>
       </section>
-      <section className="admin-auth-panel">
-      <form className="surface access-form admin-auth-card" onSubmit={submit}>
+      <section className="ent-stage">
+      <form className="ent-card access-form" onSubmit={submit}>
         {verified ? <h2>Authenticator verified</h2> : factor ? <>
           <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
           {!factor.qr&&<p>Use the current code for {factor.name??('Yamu Dispatch '+environment)}.</p>}
@@ -179,7 +179,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
             <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" maxLength={8} required />
           </label>
         </> : <>
-          <h2>Staff sign-in</h2>
+          <h2>Sign in to Yamu Admin</h2>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
           <div className="password-field">
             <label htmlFor="staff-password">Password</label>

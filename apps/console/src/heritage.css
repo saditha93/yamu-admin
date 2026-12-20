@@ -182,24 +182,26 @@
 .logo-road-dash {
   animation: yamu-route-flow 1.4s linear infinite;
 }
-.admin-auth-layout {
-  min-height: calc(100vh - 55px);
+.ent-auth-shell {
+  min-height: calc(100vh - 54px);
   display: grid;
-  grid-template-columns: 1.05fr 1fr;
+  grid-template-columns: 1.08fr 1fr;
+  background: var(--bg-canvas);
 }
 
-.admin-auth-showcase {
-  background: var(--grad-hero);
-  color: #FFFFFF;
-  padding: 48px 46px;
+.ent-showcase {
+  background: linear-gradient(155deg, #06231E 0%, #0B3F36 52%, #115347 100%);
+  color: #F4F9F7;
+  padding: 44px 48px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 28px;
   position: relative;
   overflow: hidden;
+  border-right: 1px solid rgba(255, 214, 112, 0.20);
 }
-.admin-auth-showcase::before {
+.ent-showcase::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -207,51 +209,191 @@
   opacity: 0.34;
   pointer-events: none;
 }
-.admin-auth-showcase > * { position: relative; z-index: 2; }
+.ent-showcase::after {
+  content: "";
+  position: absolute;
+  top: -120px;
+  right: -120px;
+  width: 380px;
+  height: 380px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 184, 46, 0.20) 0%, transparent 68%);
+  pointer-events: none;
+}
+.ent-showcase > * { position: relative; z-index: 2; }
 
-.security-pillars {
+.ent-telemetry-card {
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(12px);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ent-telemetry-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
 }
-.security-pillar {
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 214, 112, 0.22);
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
+.ent-stat {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.20);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ent-stat small {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--sidebar-muted);
+}
+.ent-stat strong {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: #FFFFFF;
 }
 
-.admin-auth-panel {
+.ent-stage {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 36px 24px;
+  position: relative;
 }
-.admin-auth-card {
+
+.ent-card {
   width: 100%;
-  max-width: 460px;
+  max-width: 468px;
+  background: #FFFFFF;
+  border: 1px solid rgba(11, 63, 54, 0.14);
+  border-radius: 24px;
   padding: 28px 30px;
+  box-shadow: 0 28px 68px rgba(11, 63, 54, 0.14), 0 4px 14px rgba(11, 63, 54, 0.06);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
+
+/* TOTP 30-Second Window Progress Bar */
+.totp-window-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.totp-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--bg-surface-3);
+  overflow: hidden;
+}
+.totp-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--vivid-emerald);
+  transition: width 0.9s linear, background 0.3s ease;
+}
+.totp-fill.expiring { background: var(--vivid-coral); }
+
+/* SSO / Passkey Action Button */
+.sso-btn {
+  width: 100%;
+  border: 1.5px solid var(--border-strong);
+  background: #FFFFFF;
+  border-radius: 13px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: all 160ms var(--ease-spring);
+}
+.sso-btn:hover {
+  border-color: var(--brand-primary);
+  background: var(--bg-surface-2);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.or-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+.or-divider::before, .or-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.recovery-codes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 11px;
+  border-radius: 13px;
+  background: #0B2822;
+  color: #A7F3D0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.pw-meter {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  margin-top: 4px;
+}
+.pw-bar { height: 5px; border-radius: 99px; background: var(--bg-surface-3); transition: background 180ms ease; }
+.pw-bar.lit-weak { background: var(--vivid-coral); }
+.pw-bar.lit-mid { background: var(--brand-accent); }
+.pw-bar.lit-strong { background: var(--vivid-emerald); }
 
 .totp-qr-box {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 14px;
-  border-radius: var(--radius-md);
+  gap: 14px;
+  padding: 13px;
+  border-radius: 15px;
   background: var(--bg-surface-2);
   border: 1.5px solid var(--border);
 }
 
-@media (max-width: 920px) {
-  .admin-auth-layout { grid-template-columns: 1fr; }
-  .admin-auth-showcase { padding: 28px 22px; }
+/* Hub Embedded Adaptation for Admin Auth */
+.split-admin-col .ent-auth-shell {
+  grid-template-columns: 1fr;
+  min-height: 755px;
+}
+.split-admin-col .ent-showcase {
+  padding: 22px 22px;
+}
+.split-admin-col .ent-stage {
+  padding: 18px 16px 26px;
+}
+
+@media (max-width: 960px) {
+  .ent-auth-shell { grid-template-columns: 1fr; }
+  .ent-showcase { padding: 28px 22px; }
 }
 /* ==========================================================================
    yamu.taxi — Admin & Dispatch Console Styles (Ceylon Heritage Elevated)
