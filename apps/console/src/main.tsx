@@ -61,6 +61,7 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
 }
 
 function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
+  const [showPassword,setShowPassword]=useState(false);
   const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string; name?:string }>();
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
@@ -89,6 +90,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setShowPassword(false);
     if (busy) return;
     const input = new FormData(event.currentTarget);
     setError('');
@@ -156,8 +158,15 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
             <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" maxLength={8} required />
           </label>
         </> : <>
+          <h2>Staff sign-in</h2>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
-          <label>Password<input type="password" name="password" autoComplete="current-password" required /></label>
+          <div className="password-field">
+            <label htmlFor="staff-password">Password</label>
+            <div>
+              <input id="staff-password" type={showPassword?'text':'password'} name="password" autoComplete="current-password" required />
+              <button className="secondary" type="button" aria-controls="staff-password" onClick={()=>setShowPassword(visible=>!visible)}>{showPassword?'Hide password':'Show password'}</button>
+            </div>
+          </div>
         </>}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
@@ -315,27 +324,23 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
 
   return <div className="workspace">
     <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
-    <main className="main">
+    <div className="dispatch-layout">
+      <nav className="dispatch-nav" aria-label="Dispatch sections">
+        <a href="#overview">Overview</a>
+        <a href="#rides">Recent rides</a>
+        <a href="#drivers">Drivers</a>
+        <a href="#scheduled">Scheduled rides</a>
+        <a href="#pricing">Pricing and promotions</a>
+        <a href="#finance">Finance</a>
+        <a href="#policies">Dispatch policies</a>
+        <a href="#safety">Safety and support</a>
+      </nav>
+    <main className="main" id="overview">
       <div className="page-title"><h1>Ride dispatch</h1>
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
-      <details className="surface matching"><summary>Driver availability</summary>
-        {(data?.drivers??[]).map(d=><p key={d.id}>{d.displayName} · {d.online?'Online':d.available?'Manual dispatch only':'Offline or on trip'}</p>)}
-      </details>
-      <Safety request={(path,body)=>call(auth,path,body)} />
-      <Schedules request={(path,body)=>call(auth,path,body)} />
-      <Support request={(path, body) => call(auth, path, body)} />
-      <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
-      <Matching auth={auth} />
-      <Categories request={(path,body)=>call(auth,path,body)}/>
-      <Finance request={(path,body)=>call(auth,path,body)}/>
-      <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
-      <Promotions request={(path,body)=>call(auth,path,body)}/>
-      <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{setSelectedId(id);setFeedback(undefined);setDriverId('');}}/>
-      <MapRates auth={auth} />
-      <PlaceSettings request={(path, body) => call(auth, path, body)} />
-      <div className="panels">
+      <div className="panels" id="rides">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
             <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); setFeedback(undefined); setDriverId(''); }}>All rides</button>
@@ -349,7 +354,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}
         </section>
         <section className="surface details" aria-labelledby="details-heading">
-          <h2 id="details-heading">Ride details</h2>
+          <h2 id="details-heading" tabIndex={-1}>Ride details</h2>
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
@@ -389,7 +394,41 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
         </section>
       </div>
+      <section className="dispatch-group" id="drivers" aria-labelledby="drivers-heading">
+        <h2 id="drivers-heading">Drivers</h2>
+        <details className="surface matching"><summary>Driver availability</summary>
+                {(data?.drivers??[]).map(d=><p key={d.id}>{d.displayName} · {d.online?'Online':d.available?'Manual dispatch only':'Offline or on trip'}</p>)}
+              </details>
+        <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
+      </section>
+      <section className="dispatch-group" id="scheduled" aria-labelledby="scheduled-heading">
+        <h2 id="scheduled-heading">Scheduled rides</h2>
+        <Schedules request={(path,body)=>call(auth,path,body)} />
+      </section>
+      <section className="dispatch-group" id="pricing" aria-labelledby="pricing-heading">
+        <h2 id="pricing-heading">Pricing and promotions</h2>
+        <Categories request={(path,body)=>call(auth,path,body)}/>
+        <MapRates auth={auth} />
+        <Promotions request={(path,body)=>call(auth,path,body)}/>
+      </section>
+      <section className="dispatch-group" id="finance" aria-labelledby="finance-heading">
+        <h2 id="finance-heading">Finance</h2>
+        <Finance request={(path,body)=>call(auth,path,body)}/>
+      </section>
+      <section className="dispatch-group" id="policies" aria-labelledby="policies-heading">
+        <h2 id="policies-heading">Dispatch policies</h2>
+        <Matching auth={auth} />
+        <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
+        <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{setSelectedId(id);setFeedback(undefined);setDriverId('');document.getElementById('details-heading')?.focus();}}/>
+        <PlaceSettings request={(path, body) => call(auth, path, body)} />
+      </section>
+      <section className="dispatch-group" id="safety" aria-labelledby="safety-heading">
+        <h2 id="safety-heading">Safety and support</h2>
+        <Safety request={(path,body)=>call(auth,path,body)} />
+        <Support request={(path, body) => call(auth, path, body)} />
+      </section>
     </main>
+    </div>
   </div>;
 }
 

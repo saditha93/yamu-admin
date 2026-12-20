@@ -149,3 +149,59 @@ header { position:sticky;top:0;z-index:10;box-shadow:0 3px 12px #123e3714; }
 button { transition:background-color .16s ease,box-shadow .16s ease; }
 button:active:not(:disabled){ transform:translateY(1px); }
 @media (prefers-reduced-motion:reduce){button{transition:none;}button:active:not(:disabled){transform:none;}}
+
+:root {
+  --ink: #102a24;
+  --teal: #0b3f36;
+  --amber: #ffb82e;
+  --muted: #43615a;
+  --line: #e0d9c8;
+  color: var(--ink);
+  background: #f5f1e6;
+}
+.workspace, .access {
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 10% 0%, #ffb82e22, transparent 34%),
+    radial-gradient(ellipse at 92% 15%, #10b98115, transparent 35%), #f5f1e6;
+}
+.access .intro {
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border-radius: 1.5rem;
+  color: #fff;
+  background: linear-gradient(135deg, #082e27, #166b5b);
+}
+.access .intro p:last-child { color: #f0f7f2; }
+.surface, .summary > div { box-shadow: 0 6px 18px #0b3f3611; }
+.summary > div { border-top: 4px solid #0ea5e9; }
+.summary > div:nth-child(2) { border-top-color: #ffb82e; }
+.summary > div:nth-child(3) { border-top-color: #10b981; }
+.password-field, .password-field > div { display: grid; gap: .35rem; }
+.password-field > div { grid-template-columns: minmax(0, 1fr) auto; }
+.password-field button { padding-inline: .55rem; }
+.dispatch-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); }
+.dispatch-nav {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: grid;
+  gap: .45rem;
+  min-height: calc(100vh - 78px);
+  padding: 1.2rem .85rem;
+  background: linear-gradient(180deg, #092f28, #0f463c 55%, #0b352e);
+}
+.dispatch-nav a {
+  padding: .7rem .8rem;
+  border-radius: .75rem;
+  color: #f2f8f5;
+  font-weight: 650;
+  text-decoration: none;
+}
+.dispatch-nav a:hover, .dispatch-nav a:focus-visible { background: var(--amber); color: var(--ink); }
+.dispatch-group { margin-top: 1.75rem; scroll-margin-block-start: 1rem; }
+.dispatch-group > h2 { margin-bottom: .75rem; }
+#rides { scroll-margin-block-start: 1rem; }
+@media (max-width: 900px) {
+  .dispatch-layout { grid-template-columns: minmax(0, 1fr); }
+  .dispatch-nav { position: static; display: flex; flex-wrap: wrap; min-height: 0; gap: .25rem; }
+  .dispatch-nav a { padding: .55rem .65rem; }
+}
