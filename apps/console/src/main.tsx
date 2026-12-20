@@ -298,6 +298,8 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const [feedback, setFeedback] = useState<{ tripId: string; message: string; expiresAt?: number }>();
   const [selectedId, setSelectedId] = useState('');
   const [driverId, setDriverId] = useState('');
+  const [page,setPage]=useState(1);
+  const [search,setSearch]=useState('');
   const [filter, setFilter] = useState<'all' | 'waiting'>('all');
   const [refresh, setRefresh] = useState(0);
   const [sending, setSending] = useState(false);
@@ -333,8 +335,19 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const trips = data?.trips ?? [];
   const waiting = trips.filter(trip => trip.status === 'requested').length;
   const active = trips.filter(trip => ['assigned', 'arrived', 'in_progress'].includes(trip.status)).length;
-  const shown = filter === 'waiting' ? trips.filter(trip => trip.status === 'requested') : trips;
-  const selected = selectedId ? shown.find(trip => trip.id === selectedId) : shown[0];
+  const term=search.trim().toLocaleLowerCase();
+  const shown=trips.filter(trip=>(filter==='all'||trip.status==='requested')&&
+    (!term||[trip.pickup,trip.dropoff,trip.guestName,trip.categoryName,trip.pickupIdentity?.name]
+      .some(value=>value?.toLocaleLowerCase().includes(term))));
+  const pageSize=10;
+  const pageCount=Math.max(1,Math.ceil(shown.length/pageSize));
+  const currentPage=Math.min(page,pageCount);
+  const first=(currentPage-1)*pageSize;
+  const visibleRides=shown.slice(first,first+pageSize);
+  const selected=(selectedId&&shown.find(trip=>trip.id===selectedId))||visibleRides[0];
+  function changePage(next:number){
+    setPage(next);setSelectedId('');setDriverId('');setFeedback(undefined);
+  }
   const drivers = (data?.drivers ?? []).filter(driver => driver.available);
 
   const candidates = drivers.filter(driver => (!selected?.categoryCode||driver.categoryCode===selected.categoryCode) && !selected?.declinedDrivers?.some(d => d.id === driver.id));
@@ -383,15 +396,25 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <div className="panels" id="rides">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
-            <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); setFeedback(undefined); setDriverId(''); }}>All rides</button>
-            <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); setFeedback(undefined); setDriverId(''); }}>Waiting</button>
+            <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); changePage(1); }}>All rides</button>
+            <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); changePage(1); }}>Waiting</button>
           </div></div>
-          {shown.length ? <ul className="trip-list">{shown.map(trip => <li key={trip.id}>
+          <label className="ride-search"><span><Glyph name="search"/> Search recent rides</span>
+            <input value={search} type="search" placeholder="Pickup, destination, passenger or driver" onChange={event=>{setSearch(event.target.value);changePage(1);}}/>
+          </label>
+          {visibleRides.length ? <ul className="trip-list">{visibleRides.map(trip => <li key={trip.id}>
             <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
               <div><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
           </li>)}</ul> : <p className="empty">{data ? 'No rides in this view.' : connectionError ? 'Refresh to try again.' : 'Loading rides…'}</p>}
+          {!!shown.length&&<nav className="queue-pages" aria-label="Recent rides pages">
+            <p role="status">{first+1}–{first+visibleRides.length} of {shown.length} recent rides</p>
+            <div><button className="secondary" disabled={currentPage===1} onClick={()=>changePage(currentPage-1)}>Previous</button>
+              <span>Page {currentPage} of {pageCount}</span>
+              <button className="secondary" disabled={currentPage===pageCount} onClick={()=>changePage(currentPage+1)}>Next</button>
+            </div>
+          </nav>}
         </section>
         <section className="surface details" aria-labelledby="details-heading">
           <h2 id="details-heading" tabIndex={-1}>Ride details</h2>
@@ -462,7 +485,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <h2 id="policies-heading">Dispatch policies</h2>
         <Matching auth={auth} />
         <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
-        <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{setSelectedId(id);setFeedback(undefined);setDriverId('');document.getElementById('details-heading')?.focus();}}/>
+        <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{
+            const position=trips.findIndex(trip=>trip.id===id);
+            setSearch('');setFilter('all');changePage(position<0?1:Math.floor(position/pageSize)+1);
+            setSelectedId(id);document.getElementById('details-heading')?.focus();
+          }}/>
         <PlaceSettings request={(path, body) => call(auth, path, body)} />
       </section>
       <section className="dispatch-group" id="safety" aria-labelledby="safety-heading">

@@ -199,3 +199,17 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .security-pillar:nth-child(2) > .heritage-icon { background: var(--grad-emerald); color: white; }
 .security-pillar:nth-child(3) > .heritage-icon { background: var(--grad-sky); color: white; }
 .security-pillar p { font-size: .875rem; }
+
+.ride-search { margin: 0 1.2rem 1rem; }
+.ride-search .heritage-icon { vertical-align: middle; }
+.queue-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: 1rem 1.2rem;
+  border-top: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+.queue-pages > div { display: flex; align-items: center; gap: .65rem; }
