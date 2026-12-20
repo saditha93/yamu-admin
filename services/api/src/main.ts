@@ -1,3 +1,4 @@
+import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
 import {ConcurrentPolicyController} from './concurrent-policy.js';
 import {PickupPolicyController} from './pickup-policy.js';
@@ -229,7 +230,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

@@ -139,6 +139,21 @@ test('awards one driver in a concurrent accept and keeps the pickup PIN private'
   assert.match(pin, /^\d{4}$/);
 });
 
+test('trip chat is private to the active pair and retries send only once', async()=>{
+  const path='/v1/trips/'+trip+'/chat';
+  const message={id:randomUUID(),message:'I am at the entrance.'};
+  const result=await Promise.all([call('rider',path,message),call('rider',path,message)]);
+  assert.deepEqual(result.map(item=>item.status),[200,200]);
+  assert.equal(result[0].body.length,1);
+  assert.equal(result[0].body[0].mine,true);
+  const received=await call(winner,path);
+  assert.equal(received.body[0].body,message.message);
+  assert.equal(received.body[0].mine,false);
+  assert.equal((await call('rider2',path)).status,404);
+  assert.equal((await call('dispatcher',path)).status,403);
+  assert.equal((await call('rider',path,{...message,message:'Different message'})).status,409);
+});
+
 test('restricts GPS to the assigned driver and rider, rejecting invalid or outdated fixes', async () => {
   const path = '/v1/trips/' + trip;
   const send = (actor, data) => call(actor, path + '/location', data);
