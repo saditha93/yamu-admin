@@ -1121,7 +1121,25 @@ test('explicit additional passenger bookings are isolated and limited to three a
  assert.equal(new Set(active.trips.map(t=>t.id)).size,3);
  const other=active.trips.find(t=>t.id!==first.body.id);
  assert.equal((await call('rider','/v1/trips/'+other.id)).status,404);
- assert.equal((await call('rider2','/v1/trips/'+other.id+'/cancel',{reason:'Plans changed'})).status,200);
+ await db.query("UPDATE yamu.driver_checks SET status='approved',category_code='standard',licence_until=current_date+90,insurance_until=current_date+90 WHERE driver_id=ANY($1::uuid[])",[[ids.driver,ids.driver2]]);
+ const pair=[['driver',first.body.id],['driver2',other.id]];
+ for(const [name,id] of pair){
+  const tracking='/v1/drivers/me/tracking';
+  const enabled=await call(name,tracking,{action:'start'});
+  assert.equal(enabled.status,200);
+  assert.equal((await call(name,tracking,{action:'fix',lease:enabled.body.lease,point:{latitude:7,longitude:81,capturedAt:Date.now()}})).status,200);
+  const offer=await call('dispatcher','/v1/admin/trips/'+id+'/offers',{driverId:ids[name]});
+  assert.equal(offer.status,200);
+  assert.equal((await call(name,'/v1/offers/'+offer.body.id+'/accept',{})).status,200);
+  assert.equal((await call(name,'/v1/trips/active')).body.trip.id,id);
+ }
+ assert.equal((await call('driver','/v1/trips/'+other.id)).status,404);
+ const settings='/v1/admin/concurrent-rides';
+ assert.equal((await call('dispatcher',settings)).body.groups.find(group=>group.riderId===ids.rider2).rides.length,3);
+ assert.equal((await call('dispatcher',settings,{action:'policy',maxRides:1})).status,200);
+ assert.equal((await call('rider2','/v1/trips/active')).body.trips.length,3);
+
+ assert.equal((await call('dispatcher',settings,{action:'cancel',tripId:other.id})).status,200);
  assert.equal((await call('rider2','/v1/trips/active')).body.trips.length,2);
  for(const trip of active.trips.filter(t=>t.id!==other.id))await call('rider2','/v1/trips/'+trip.id+'/cancel',{reason:'Plans changed'});
 });
