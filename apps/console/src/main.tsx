@@ -73,6 +73,20 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
   return result;
 }
 
+function AuthenticatorCode(){
+  const [value,setValue]=useState('');
+  return <label className="auth-code">
+    Six-digit authenticator code
+    <span className="auth-code-control">
+      <input name="code" value={value} onChange={event=>setValue(event.target.value.replace(/\D/g,'').slice(0,6))}
+        inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required />
+      <span className="auth-code-cells" aria-hidden="true">
+        {Array.from({length:6},(_,index)=><span key={index} data-current={index===value.length}>{value[index]??'•'}</span>)}
+      </span>
+    </span>
+  </label>;
+}
+
 function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
   const [showPassword,setShowPassword]=useState(false);
   const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string; name?:string }>();
@@ -175,9 +189,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
               <code>{factor.secret}</code>
             </details>
           </div>}
-          <label>Six-digit authenticator code
-            <input key="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" maxLength={8} required />
-          </label>
+          <AuthenticatorCode key={factor.id}/>
         </> : <>
           <h2>Sign in to Yamu Admin</h2>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>

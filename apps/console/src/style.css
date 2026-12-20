@@ -321,3 +321,24 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 
 .ent-showcase .security-pillars { display: grid; gap: 12px; }
 .ent-showcase .security-pillar { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: var(--radius-md); background: rgba(255,255,255,.09); border: 1px solid rgba(255,214,112,.22); }
+
+.auth-code-control { position: relative; display: block; }
+.auth-code-control input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: text;
+}
+.auth-code-cells { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: .4rem; pointer-events: none; }
+.auth-code-cells > span {
+  display: grid;
+  place-items: center;
+  min-height: 3rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  color: var(--brand-primary);
+  font: 700 1.2rem var(--font-mono);
+}
+.auth-code-control:focus-within .auth-code-cells { outline: 2px solid var(--brand-primary); outline-offset: 3px; border-radius: var(--radius-xs); }
+.auth-code-control:focus-within [data-current=true] { background: var(--brand-accent-soft); }
