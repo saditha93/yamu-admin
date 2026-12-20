@@ -326,6 +326,20 @@ function Loading({label}:{label:string}){
   return <div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>{label}</p></div>;
 }
 
+function exportTrips(trips:Trip[]){
+  const rows=[['Pickup','Destination','Status','Vehicle category','Cash fare (LKR)','Updated at'],
+    ...trips.map(trip=>[
+      locationLabel(trip.pickup,'Pickup pin'),locationLabel(trip.dropoff,'Destination pin'),
+      statuses[trip.status],trip.categoryName??'Standard taxi',(trip.fareMinor/100).toFixed(2),
+      receiptTime.format(new Date(trip.updatedAt)),
+    ])];
+  const csv=rows.map(row=>row.map(value=>'"'+(/^[\s]*[=+@-]/.test(value)?"'"+value:value).replaceAll('"','""')+'"').join(',')).join('\r\n');
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;link.download='yamu-recent-rides.csv';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
 function Analytics({trips}:{trips:Trip[]}){
   const completed=trips.filter(trip=>trip.status==='completed');
   const cancelled=trips.filter(trip=>trip.status==='cancelled');
@@ -491,7 +505,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         {data?<Analytics trips={trips}/>:!connectionError&&<Loading label="Loading analytics…"/>}
       </section>}
       {section==='rides'&&<section aria-labelledby="dispatch-rides-title">
-      <div className="page-title"><h1 id="dispatch-rides-title">Ride dispatch</h1><button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button></div>
+      <div className="page-title"><h1 id="dispatch-rides-title">Ride dispatch</h1><div className="header-actions"><button className="secondary" disabled={!shown.length} onClick={()=>exportTrips(shown)}><Glyph name="download"/> Export CSV</button><button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button></div></div>
       {connectionError&&<p className="error" role="alert">{connectionError}</p>}
       <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
