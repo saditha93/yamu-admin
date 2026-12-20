@@ -382,3 +382,64 @@
   gap: 20px;
   animation: yamu-slide-up 260ms var(--ease-smooth);
 }
+
+/* Colorful Executive KPI Cards with Sparklines */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.kpi-card {
+  padding: 18px 18px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  overflow: hidden;
+  border-top: 4px solid var(--brand-primary);
+}
+.kpi-card.kpi-emerald { border-top-color: var(--vivid-emerald); }
+.kpi-card.kpi-amber { border-top-color: var(--brand-accent); }
+.kpi-card.kpi-coral { border-top-color: var(--vivid-coral); }
+.kpi-card.kpi-sky { border-top-color: var(--vivid-sky); }
+
+.kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--brand-primary-soft);
+  color: var(--brand-primary);
+  box-shadow: var(--shadow-xs);
+}
+.kpi-icon.emerald { background: var(--vivid-emerald-soft); color: #059669; }
+.kpi-icon.amber { background: var(--brand-accent-soft); color: #B45309; }
+.kpi-icon.coral { background: var(--vivid-coral-soft); color: #DC2626; }
+.kpi-icon.sky { background: var(--vivid-sky-soft); color: #0284C7; }
+.kpi-icon.violet { background: var(--vivid-violet-soft); color: #6D28D9; }
+
+.kpi-main-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kpi-value {
+  font-family: var(--font-display);
+  font-size: 27px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: var(--ink);
+}
+.kpi-spark { width: 72px; height: 28px; flex-shrink: 0; }
+.kpi-sub { font-size: 12px; color: var(--ink-muted); font-weight: 500; }

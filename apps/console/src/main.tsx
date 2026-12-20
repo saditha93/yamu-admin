@@ -516,7 +516,17 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <main className="admin-content" id="dispatch-content">
       {section==='overview'&&<section aria-labelledby="dispatch-page-title">
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
-      <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
+      <dl className="kpi-grid overview-metrics">
+        {[
+          {label:'Active live rides',value:active,icon:'route',tone:'sky'},
+          {label:'Online fleet',value:data?.drivers.filter(driver=>driver.online&&driver.available).length??0,icon:'car',tone:'emerald'},
+          {label:'Waiting for driver',value:waiting,icon:'clock',tone:'amber'},
+          {label:'Cash fares in recent rides',value:currency.format(trips.filter(trip=>trip.status==='completed'&&trip.cashRecordedAt).reduce((sum,trip)=>sum+trip.fareMinor,0)/100),icon:'cash',tone:'coral'},
+        ].map(metric=><div className={'surface kpi-card kpi-'+metric.tone} key={metric.label}>
+          <dt className="kpi-top">{metric.label}<span className={'kpi-icon '+metric.tone}><Glyph name={metric.icon as keyof typeof icons}/></span></dt>
+          <dd className="kpi-value">{data?metric.value:'—'}</dd>
+        </div>)}
+      </dl>
         <a className="summary-link" href="#rides">Open recent rides <Glyph name="route"/></a>
       </section>}
       {section==='analytics'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">

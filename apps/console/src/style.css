@@ -303,3 +303,14 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
   .admin-content { animation: none; }
   .admin-nav-btn { transition: none; }
 }
+
+.overview-metrics { margin-bottom: 1rem; }
+.kpi-card { min-width: 0; }
+.kpi-top { gap: .55rem; }
+.kpi-value { overflow-wrap: anywhere; }
+@media (max-width: 1120px) {
+  .kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 420px) {
+  .kpi-grid { grid-template-columns: minmax(0,1fr); }
+}
