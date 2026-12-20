@@ -1,0 +1,184 @@
+:root {
+  /* Core Brand Identity */
+  --brand-primary: #0B3F36;          /* Deep Ceylon Teal */
+  --brand-primary-mid: #145C4F;      /* Canopy Teal */
+  --brand-primary-hover: #196D5E;    /* Bright Teal Hover */
+  --brand-primary-soft: rgba(11, 63, 54, 0.10);
+  --brand-primary-glow: rgba(20, 92, 79, 0.24);
+
+  --brand-accent: #FFB82E;           /* Radiant Taxi Amber */
+  --brand-accent-light: #FFD670;     /* Sunlit Gold */
+  --brand-accent-hover: #F5A30B;     /* Deep Marigold */
+  --brand-accent-ink: #122924;       /* Crisp Ink on Amber */
+  --brand-accent-soft: rgba(255, 184, 46, 0.24);
+
+  /* Vibrant Supporting Accents (Colorful Badges, Categories & Charts) */
+  --vivid-emerald: #10B981;
+  --vivid-emerald-soft: rgba(16, 185, 129, 0.15);
+  --vivid-coral: #FF6B4A;
+  --vivid-coral-soft: rgba(255, 107, 74, 0.15);
+  --vivid-sky: #0EA5E9;
+  --vivid-sky-soft: rgba(14, 165, 233, 0.15);
+  --vivid-violet: #7C3AED;
+  --vivid-violet-soft: rgba(124, 58, 237, 0.14);
+
+  /* Surfaces & Gradients */
+  --bg-canvas: #F5F1E6;              /* Warm Silk Ivory */
+  --bg-canvas-grad: radial-gradient(circle at 12% 8%, rgba(255, 184, 46, 0.14), transparent 36%),
+                    radial-gradient(circle at 88% 18%, rgba(16, 185, 129, 0.10), transparent 34%),
+                    #F5F1E6;
+  --bg-surface: #FFFFFF;
+  --bg-surface-2: #F2EDE1;
+  --bg-surface-3: #E6DFCE;
+  --bg-sidebar: linear-gradient(180deg, #092F28 0%, #0F463C 55%, #0B352E 100%);
+  --bg-sidebar-solid: #0B352E;
+  --bg-sidebar-hover: rgba(255, 184, 46, 0.14);
+  --bg-sidebar-active: linear-gradient(135deg, #FFC64D 0%, #FFAE1A 100%);
+  --bg-sidebar-active-ink: #0B2D26;
+  --sidebar-ink: #F2F8F5;
+  --sidebar-muted: #9DC1B8;
+  --bg-header: rgba(255, 255, 255, 0.88);
+  --bg-glass: rgba(255, 255, 255, 0.88);
+  --bg-phone-bezel: #0E221E;
+
+  --grad-brand: linear-gradient(135deg, #0B3F36 0%, #166556 58%, #1E7E6A 100%);
+  --grad-amber: linear-gradient(135deg, #FFC954 0%, #FFA71A 100%);
+  --grad-coral: linear-gradient(135deg, #FF7A59 0%, #FF5333 100%);
+  --grad-emerald: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  --grad-sky: linear-gradient(135deg, #38BDF8 0%, #0284C7 100%);
+  --grad-violet: linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%);
+  --grad-hero: linear-gradient(130deg, #082E27 0%, #0E4A3F 45%, #166B5B 80%, #1F836C 100%);
+
+  /* Typography & Borders */
+  --ink: #102A24;
+  --ink-secondary: #43615A;
+  --ink-muted: #6C8780;
+  --border: #E0D9C8;
+  --border-strong: #C9BFA8;
+
+  /* Semantic Status */
+  --success: #0F9D68;
+  --success-soft: rgba(15, 157, 104, 0.14);
+  --warning: #D97706;
+  --warning-soft: rgba(217, 119, 6, 0.16);
+  --danger: #DC2626;
+  --danger-soft: rgba(220, 38, 38, 0.13);
+  --info: #0284C7;
+  --info-soft: rgba(2, 132, 199, 0.14);
+
+  /* Fonts */
+  --font-display: 'Fraunces', 'Plus Jakarta Sans', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radius Scale */
+  --radius-xs: 9px;
+  --radius-sm: 13px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 30px;
+  --radius-pill: 999px;
+
+  /* Layered Tactile Elevation Shadows */
+  --shadow-xs: 0 2px 6px rgba(11, 63, 54, 0.06), 0 1px 2px rgba(11, 63, 54, 0.04);
+  --shadow-sm: 0 6px 18px rgba(11, 63, 54, 0.08), 0 2px 6px rgba(11, 63, 54, 0.05);
+  --shadow-md: 0 14px 34px rgba(11, 63, 54, 0.12), 0 4px 12px rgba(11, 63, 54, 0.06);
+  --shadow-lg: 0 26px 62px rgba(11, 63, 54, 0.18), 0 8px 20px rgba(11, 63, 54, 0.08);
+  --shadow-card-hover: 0 20px 42px rgba(11, 63, 54, 0.15), 0 6px 16px rgba(255, 184, 46, 0.14);
+  --shadow-primary: 0 10px 24px rgba(11, 63, 54, 0.28), 0 3px 8px rgba(11, 63, 54, 0.14);
+  --shadow-accent: 0 10px 26px rgba(255, 174, 26, 0.42), 0 3px 8px rgba(255, 145, 0, 0.18);
+  --shadow-logo: 0 8px 20px rgba(11, 63, 54, 0.28), 0 2px 6px rgba(255, 184, 46, 0.25);
+
+  /* Signature Ceylon Topographic Contour Pattern */
+  --pattern-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cg fill='none' stroke='%230B3F36' stroke-opacity='0.055' stroke-width='1.3'%3E%3Cpath d='M0 28 Q32 8 64 28 T128 28'/%3E%3Cpath d='M0 64 Q32 44 64 64 T128 64'/%3E%3Cpath d='M0 100 Q32 80 64 100 T128 100'/%3E%3Ccircle cx='96' cy='32' r='14' stroke='%23FFB82E' stroke-opacity='0.14'/%3E%3C/g%3E%3C/svg%3E");
+
+  /* Expressive Motion Curves */
+  --ease-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 170ms;
+  --duration-base: 290ms;
+
+  /* Rich Stylized Map Palette */
+  --map-land: #EFE9D9;
+  --map-park: #CBE8C8;
+  --map-park-deep: #B5DFB5;
+  --map-water: #9ED9EC;
+  --map-contour: rgba(11, 63, 54, 0.08);
+  --map-road-minor: #FBF9F4;
+  --map-road-major: #FFFFFF;
+  --map-road-highway: #FFE08A;
+  --map-road-stroke: #D2C7AE;
+  --map-rail: #6E8780;
+  --map-route-glow: rgba(255, 184, 46, 0.42);
+  --map-route: #0B3F36;
+  --map-route-dash: #FFC247;
+  --map-label: #173E36;
+  --map-label-bg: rgba(255, 255, 255, 0.94);
+  --map-pin-pickup: #10B981;
+  --map-pin-stop: #F59E0B;
+  --map-pin-dropoff: #FF5A36;
+  --map-car-body: #0B3F36;
+  --map-car-roof: #FFC247;
+}
+
+/* ==========================================================================
+   Signature Keyframe Animations
+   ========================================================================== */
+@keyframes yamu-pulse-ring {
+  0% { transform: scale(0.72); opacity: 0.9; }
+  100% { transform: scale(2.45); opacity: 0; }
+}
+
+@keyframes yamu-route-flow {
+  from { stroke-dashoffset: 34; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes yamu-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes yamu-slide-up {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes yamu-pop-in {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes yamu-sos-flash {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.58); }
+  50% { box-shadow: 0 0 0 14px rgba(220, 38, 38, 0); }
+}
+
+@keyframes yamu-glow-pulse {
+  0%, 100% { box-shadow: 0 8px 22px rgba(255, 184, 46, 0.36); }
+  50% { box-shadow: 0 12px 32px rgba(255, 184, 46, 0.62); }
+}
+
+@keyframes yamu-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes yamu-taxi-drive {
+  0%, 100% { transform: translate(35px, 9px) rotate(0deg); }
+  45% { transform: translate(37px, 7.5px) rotate(-2deg); }
+  75% { transform: translate(34.5px, 9.5px) rotate(1.5deg); }
+}
+
+@keyframes yamu-confetti-pop {
+  0% { transform: scale(0.6) translateY(8px); opacity: 0; }
+  55% { transform: scale(1.08) translateY(-4px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+.logo-taxi-anim {
+  animation: yamu-taxi-drive 2.6s ease-in-out infinite;
+}
+.logo-road-dash {
+  animation: yamu-route-flow 1.4s linear infinite;
+}

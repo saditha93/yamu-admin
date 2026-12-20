@@ -12,6 +12,8 @@ import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useState, useCallback, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import {icons,logo} from './heritageAssets';
+import './heritage.css';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
@@ -35,8 +37,12 @@ function locationLabel(value:string,fallback:string){
   return !value.trim()||/^(unknown|undefined|null)( address)?$/i.test(value.trim())||/^[-+]?\d+(\.\d+)?,\s*[-+]?\d+(\.\d+)?$/.test(value.trim())?fallback:value;
 }
 
+function Glyph({name}:{name:keyof typeof icons}){
+  return <span className="heritage-icon" aria-hidden="true" dangerouslySetInnerHTML={{__html:icons[name]}}/>;
+}
+
 function Brand() {
-  return <div className="brand"><img src="/yamu-logo.png" alt="" /><strong>yamu.taxi</strong><span>Dispatch</span></div>;
+  return <div className="brand"><span className="brand-logo-slot" aria-hidden="true" dangerouslySetInnerHTML={{__html:logo}}/><strong>yamu.taxi</strong><span>Dispatch</span></div>;
 }
 
 class DispatchAccessError extends Error {}
@@ -169,7 +175,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           </div>
         </>}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
+        <button className="primary" disabled={busy}><Glyph name={factor?'shield':'lock'}/> {busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
         {factor && <button className="secondary" type="button" disabled={busy} onClick={async () => {
           await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerified(false); setError('');
         }}>Back to sign-in</button>}
@@ -326,18 +332,18 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
     <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
     <div className="dispatch-layout">
       <nav className="dispatch-nav" aria-label="Dispatch sections">
-        <a href="#overview">Overview</a>
-        <a href="#rides">Recent rides</a>
-        <a href="#drivers">Drivers</a>
-        <a href="#scheduled">Scheduled rides</a>
-        <a href="#pricing">Pricing and promotions</a>
-        <a href="#finance">Finance</a>
-        <a href="#policies">Dispatch policies</a>
-        <a href="#safety">Safety and support</a>
+        <a href="#overview"><Glyph name="dashboard"/>Overview</a>
+        <a href="#rides"><Glyph name="route"/>Recent rides</a>
+        <a href="#drivers"><Glyph name="car"/>Drivers</a>
+        <a href="#scheduled"><Glyph name="calendar"/>Scheduled rides</a>
+        <a href="#pricing"><Glyph name="cash"/>Pricing and promotions</a>
+        <a href="#finance"><Glyph name="chart"/>Finance</a>
+        <a href="#policies"><Glyph name="settings"/>Dispatch policies</a>
+        <a href="#safety"><Glyph name="shield"/>Safety and support</a>
       </nav>
     <main className="main" id="overview">
       <div className="page-title"><h1>Ride dispatch</h1>
-        <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}>Refresh</button></div></div>
+        <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}><Glyph name="refresh"/> Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
       <div className="panels" id="rides">
