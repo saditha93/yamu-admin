@@ -139,13 +139,6 @@ input, select { width: 100%; padding: .5rem .75rem; border: 1px solid #a5b5ae; b
   min-height: 100vh;
   background: var(--pattern-bg), var(--bg-canvas-grad);
 }
-.access .intro {
-  padding: clamp(1.5rem, 5vw, 3rem);
-  border-radius: 1.5rem;
-  color: #fff;
-  background: var(--grad-hero);
-}
-.access .intro p:last-child { color: #f0f7f2; }
 .surface, .summary > div { box-shadow: 0 6px 18px #0b3f3611; }
 .summary > div { border-top: 4px solid #0ea5e9; }
 .summary > div:nth-child(2) { border-top-color: #ffb82e; }
@@ -190,3 +183,19 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 @media (prefers-reduced-motion: reduce) {
   .access-form, .workspace .summary, .logo-taxi-anim, .logo-road-dash { animation: none; }
 }
+
+.access .admin-auth-layout { min-height: 100vh; }
+.admin-auth-showcase h1 { font-size: clamp(26px, 3vw, 36px); margin-top: 24px; line-height: 1.15; }
+.admin-auth-showcase .environment { align-self: flex-start; }
+.security-pillar > .heritage-icon {
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  color: var(--brand-primary);
+  background: var(--grad-amber);
+}
+.security-pillar:nth-child(2) > .heritage-icon { background: var(--grad-emerald); color: white; }
+.security-pillar:nth-child(3) > .heritage-icon { background: var(--grad-sky); color: white; }
+.security-pillar p { font-size: .875rem; }

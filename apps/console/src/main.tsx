@@ -145,10 +145,18 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
   }
 
   return <div className="access">
-    <header><Brand /></header>
-    <main className="access-layout">
-      <section className="intro"><h1>Ride dispatch</h1><p>See who’s waiting, assign a driver, and follow each trip from pickup to drop-off.</p></section>
-      <form className="surface access-form" onSubmit={submit}>
+    <main className="admin-auth-layout">
+      <section className="admin-auth-showcase">
+        <div><Brand/><h1>Admin &amp; Dispatch Gateway</h1></div>
+        <div className="security-pillars">
+          <div className="security-pillar"><Glyph name="shield"/><div><strong>Two-factor authentication</strong><p>Verify your staff sign-in with a six-digit authenticator code.</p></div></div>
+          <div className="security-pillar"><Glyph name="users"/><div><strong>Staff access</strong><p>Manage dispatch, vehicle approvals, and safety incidents from your staff account.</p></div></div>
+          <div className="security-pillar"><Glyph name="lock"/><div><strong>Trip and settlement records</strong><p>Review ride receipts and driver settlements.</p></div></div>
+        </div>
+        {environment!=='production'&&<p className="environment">{environment}</p>}
+      </section>
+      <section className="admin-auth-panel">
+      <form className="surface access-form admin-auth-card" onSubmit={submit}>
         {verified ? <h2>Authenticator verified</h2> : factor ? <>
           <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
           {!factor.qr&&<p>Use the current code for {factor.name??('Yamu Dispatch '+environment)}.</p>}
@@ -180,6 +188,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerified(false); setError('');
         }}>Back to sign-in</button>}
       </form>
+      </section>
     </main>
   </div>;
 }
