@@ -460,9 +460,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <Brand/>
         <nav className="admin-nav-group" aria-label="Dispatch sections">
           {[
-            {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Scheduled rides','calendar']]},
-            {label:'Fleet and trust',links:[['drivers','Drivers','car'],['safety','Safety and support','shield']]},
-            {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Dispatch policies','settings']]},
+            {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
+            {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['safety','Safety, SOS & Support','shield']]},
+            {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Zones, Surge & Rules','settings']]},
           ].map(group=><div className="admin-nav-group" key={group.label}>
             <span className="admin-nav-label">{group.label}</span>
             {group.links.map(([id,label,icon])=><a className={'admin-nav-btn'+(section===id?' active':'')} href={'#'+id} key={id} aria-current={section===id?'page':undefined}>
@@ -562,7 +562,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       </div>
       </section>}
       {section==='drivers'&&<section className="dispatch-group" aria-labelledby="drivers-heading">
-        <h1 id="drivers-heading">Drivers</h1>
+        <h1 id="drivers-heading">Drivers &amp; Verification</h1>
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">
             {!data?<Loading label="Loading drivers…"/>:!data.drivers.length?<p>No drivers available.</p>:
@@ -574,7 +574,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         ]}/>
       </section>}
       {section==='scheduled'&&<section className="dispatch-group" aria-labelledby="scheduled-heading">
-        <h1 id="scheduled-heading">Scheduled rides</h1>
+        <h1 id="scheduled-heading">Schedules</h1>
         <Schedules request={(path,body)=>call(auth,path,body)} />
       </section>}
       {section==='pricing'&&<section className="dispatch-group" aria-labelledby="pricing-heading">
@@ -590,7 +590,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <Finance request={(path,body)=>call(auth,path,body)}/>
       </section>}
       {section==='policies'&&<section className="dispatch-group" aria-labelledby="policies-heading">
-        <h1 id="policies-heading">Dispatch policies</h1>
+        <h1 id="policies-heading">Zones, Surge &amp; Rules</h1>
         <SectionTabs id="policy-views" label="Dispatch policy views" tabs={[
           {label:'Driver offers',icon:'zap',content:<Matching auth={auth}/>},
           {label:'Waiting and cancellation',icon:'clock',content:<PickupPolicy request={(path,body)=>call(auth,path,body)}/>},
@@ -603,7 +603,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         ]}/>
       </section>}
       {section==='safety'&&<section className="dispatch-group" aria-labelledby="safety-heading">
-        <h1 id="safety-heading">Safety and support</h1>
+        <h1 id="safety-heading">Safety, SOS &amp; Support</h1>
         <SectionTabs id="safety-views" label="Safety and support views" tabs={[
           {label:'Safety and SOS',icon:'shield',content:<Safety request={(path,body)=>call(auth,path,body)}/>},
           {label:'Support and reviews',icon:'support',content:<Support request={(path,body)=>call(auth,path,body)} embedded/>},
