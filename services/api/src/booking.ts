@@ -11,6 +11,7 @@ import { Database } from './database.js';
 type Status = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
 type Action = 'arrive' | 'start' | 'complete' | 'cancel';
 type Trip = {
+  guest_name: string | null;
   category_code:string; category_name:string; pickup_at: Date | null; id: string; rider_id: string; driver_id: string | null; status: Status; version: number;
   cancellation_reason: string | null;
   failed_pin_attempts: number; pickup: string; dropoff: string; fare_minor: number;
@@ -74,6 +75,8 @@ export class Booking {
   private snapshot(trip: Trip, actor: Actor) {
     return {
       id: trip.id,categoryCode:trip.category_code,categoryName:trip.category_name,
+      ...(trip.guest_name && ['requested', 'assigned', 'arrived', 'in_progress'].includes(trip.status)
+        ? { guestName: trip.guest_name } : {}),
       ...(trip.pickup_at ? {pickupAt:trip.pickup_at} : {}),
       ...(trip.status === 'requested' ? { searchUntil: new Date(trip.updated_at.getTime() + 300000), serverTime: new Date() } : {}),
       ...(trip.cancellation_reason && actor.role !== 'driver' ? { cancellationReason: trip.cancellation_reason } : {}),
@@ -236,7 +239,7 @@ export class Booking {
         SELECT id,version,NULL,'cancelled' FROM expired`, [riderId,tripId]);
   }
 
-  async book(actor: Actor, quoteId: string) {
+  async book(actor: Actor, quoteId: string, guestName?: string) {
     this.requireRole(actor, 'rider');
     await this.expireSearches(actor.id);
     try {
@@ -251,9 +254,9 @@ export class Booking {
         if (existing.rows[0]) return this.snapshot(await this.get(existing.rows[0].id, client), actor);
 
         const inserted = await client.query<{ id: string }>(
-          `INSERT INTO yamu.trips (quote_id,rider_id)
-           SELECT q.id,q.rider_id FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
-           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId],
+          `INSERT INTO yamu.trips (quote_id,rider_id,guest_name)
+           SELECT q.id,q.rider_id,$2 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
+           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null],
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;

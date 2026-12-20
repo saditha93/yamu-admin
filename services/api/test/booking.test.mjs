@@ -980,3 +980,48 @@ test('vehicle category pricing is frozen and only category-matched drivers can a
   const final=await call('driver2','/v1/trips/'+booked.body.id+'/complete',{});assert.equal(final.body.fareMinor,150000);
   await call('dispatcher',path,{...category,enabled:false});assert.equal((await call('rider2','/v1/quotes',{routeId:route,categoryCode:'xl'})).status,404);
 });
+
+test('guest rides keep the passenger name private and clear it after completion or cancellation', async () => {
+  const quoteId = await makeQuote('rider2');
+  assert.equal((await call('rider2', '/v1/trips', { quoteId, guestName: '   ' })).status, 400);
+  assert.equal((await call('rider2', '/v1/trips', { quoteId, guestName: '077 123 4567' })).status, 400);
+  const guestName = '  නදී පෙරේරා  ';
+  const booked = await call('rider2', '/v1/trips', { quoteId, guestName });
+  assert.equal(booked.status, 200);
+  assert.equal(booked.body.guestName, guestName.trim());
+  const path = '/v1/trips/' + booked.body.id;
+  const retry = await call('rider2', '/v1/trips', { quoteId, guestName: 'Different Passenger' });
+  assert.equal(retry.body.id, booked.body.id);
+  assert.equal(retry.body.guestName, guestName.trim());
+  assert.equal((await call('rider', path)).status, 404);
+  assert.equal((await call('driver2', path)).status, 404);
+  assert.equal((await call('rider2', '/v1/trips/active')).body.trip.guestName, guestName.trim());
+  assert.equal((await call('dispatcher', '/v1/admin/trips')).body.find(t => t.id === booked.body.id).guestName, guestName.trim());
+
+  await db.query("UPDATE yamu.driver_checks SET category_code='standard' WHERE driver_id=$1", [ids.driver2]);
+  await call('driver2', '/v1/drivers/me/presence', { point: { latitude: 7, longitude: 81, capturedAt: Date.now() } });
+  const offer = await call('dispatcher', '/v1/admin/trips/' + booked.body.id + '/offers', { driverId: ids.driver2 });
+  assert.equal(offer.status, 200);
+  const offers = await call('driver2', '/v1/drivers/me/offers');
+  assert.equal(offers.body.find(o => o.id === offer.body.id).guestName, undefined);
+  const accepted = await call('driver2', '/v1/offers/' + offer.body.id + '/accept', {});
+  assert.equal(accepted.body.guestName, guestName.trim());
+  assert.equal((await call('driver2', path + '/arrive', {})).status, 200);
+  assert.equal((await call('driver2', path)).body.pickupPin, undefined);
+  assert.equal((await call('dispatcher', path)).body.pickupPin, undefined);
+  const { pickupPin } = (await call('rider2', path)).body;
+  assert.match(pickupPin, /^\d{4}$/);
+  assert.equal((await call('driver2', path + '/start', { pin: pickupPin })).status, 200);
+  const completed = await call('driver2', path + '/complete', {});
+  assert.equal(completed.body.status, 'completed');
+  assert.equal(completed.body.guestName, undefined);
+  assert.equal(completed.body.fareMinor, booked.body.fareMinor);
+
+  const nextQuote = await makeQuote('rider2');
+  const next = await call('rider2', '/v1/trips', { quoteId: nextQuote, guestName: 'Guest Rider' });
+  const cancelled = await call('rider2', '/v1/trips/' + next.body.id + '/cancel', { reason: 'Plans changed' });
+  assert.equal(cancelled.body.status, 'cancelled');
+  assert.equal(cancelled.body.guestName, undefined);
+  const { rows } = await db.query('SELECT guest_name FROM yamu.trips WHERE id IN ($1,$2)', [booked.body.id, next.body.id]);
+  assert.deepEqual(rows, [{ guest_name: null }, { guest_name: null }]);
+});

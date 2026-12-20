@@ -85,7 +85,12 @@ class BookingController {
   @Post('trips')
   @HttpCode(200)
   book(@Req() { actor }: ActorRequest, @Body() body: unknown) {
-    return this.booking.book(actor, validate(z.strictObject({ quoteId: z.uuid() }), body).quoteId);
+    const input = validate(z.strictObject({
+      quoteId: z.uuid(),
+      guestName: z.string().trim().min(2).max(60)
+        .regex(/^[\p{L}\p{M}][\p{L}\p{M} .’'\-\u200C\u200D]*$/u).optional(),
+    }), body);
+    return this.booking.book(actor, input.quoteId, input.guestName);
   }
 
   @Get('receipts')
