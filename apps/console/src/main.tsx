@@ -9,7 +9,7 @@ import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
 import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, useCallback, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
@@ -38,6 +38,8 @@ function Brand() {
   return <div className="brand"><img src="/yamu-logo.png" alt="" /><strong>yamu.taxi</strong><span>Dispatch</span></div>;
 }
 
+class DispatchAccessError extends Error {}
+
 async function call<T>(auth: SupabaseClient, path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const { data } = await auth.auth.getSession();
   if (!data.session) throw new Error('Sign in to continue.');
@@ -51,6 +53,7 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
     headers: { Authorization: 'Bearer ' + data.session.access_token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if(response.status===401||response.status===403){window.dispatchEvent(new Event('yamu-dispatch-denied'));throw new DispatchAccessError('Sign in to continue.');}
   const result = await response.json();
   if (!response.ok) throw new Error(typeof result.message === 'string' ? result.message : 'Could not load dispatch.');
   return result;
@@ -373,17 +376,76 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   </div>;
 }
 
+const idleLimit = 30 * 60 * 1000;
+const activityKey = 'yamu-dispatch-activity-' + environment;
+
 function App({ auth }: { auth: SupabaseClient }) {
-  const [signedIn, setSignedIn] = useState(false);
-  return signedIn ? <Dispatch auth={auth} onSignOut={() => {
-    setSignedIn(false);
-    void auth.auth.signOut({ scope: 'local' });
-  }} /> : <SignIn auth={auth} onReady={() => setSignedIn(true)} />;
+  const [state,setState]=useState<'checking'|'signed-in'|'signed-out'>('checking');
+  const [recoveryError,setRecoveryError]=useState('');
+  const signOut=useCallback(()=>{
+    sessionStorage.removeItem(activityKey);
+    setState('signed-out');
+    void auth.auth.signOut({scope:'local'});
+  },[auth]);
+  const recover=useCallback(async()=>{
+    setRecoveryError('');
+    const last=Number(sessionStorage.getItem(activityKey));
+    if(!last||Date.now()-last>=idleLimit||last>Date.now()){signOut();return;}
+    try{
+      const {data,error}=await auth.auth.getSession();
+      if(error||!data.session){signOut();return;}
+      const assurance=await auth.auth.mfa.getAuthenticatorAssuranceLevel();
+      if(assurance.error||assurance.data.currentLevel!=='aal2'){signOut();return;}
+      const user=await call<{role:string}>(auth,'me');
+      if(user.role!=='dispatcher'){signOut();return;}
+      if(Date.now()-Number(sessionStorage.getItem(activityKey))>=idleLimit){signOut();return;}
+      setState('signed-in');
+    }catch(error){
+      if(error instanceof DispatchAccessError){signOut();return;}
+      setRecoveryError('Could not restore dispatch access. Retry when the connection is available.');
+    }
+  },[auth,signOut]);
+  useEffect(()=>{void recover();},[recover]);
+  useEffect(()=>{
+    const {data:{subscription}}=auth.auth.onAuthStateChange(event=>{
+      if(event==='SIGNED_OUT'){sessionStorage.removeItem(activityKey);setState('signed-out');}
+    });
+    return()=>subscription.unsubscribe();
+  },[auth]);
+  useEffect(()=>{
+    if(state!=='signed-in')return;
+    let timer:ReturnType<typeof setTimeout>;
+    const check=()=>{
+      clearTimeout(timer);
+      const remaining=idleLimit-(Date.now()-Number(sessionStorage.getItem(activityKey)));
+      if(remaining<=0){signOut();return;}
+      timer=setTimeout(check,remaining);
+    };
+    const activity=(event:Event)=>{
+      if(!event.isTrusted)return;
+      const elapsed=Date.now()-Number(sessionStorage.getItem(activityKey));
+      if(elapsed>=idleLimit){signOut();return;}
+      sessionStorage.setItem(activityKey,String(Date.now()));check();
+    };
+    const denied=()=>signOut();
+    window.addEventListener('yamu-dispatch-denied',denied);
+    for(const event of ['pointerdown','keydown','wheel','touchstart'])window.addEventListener(event,activity,{passive:true});
+    document.addEventListener('visibilitychange',check);
+    check();
+    return()=>{
+      clearTimeout(timer);
+      window.removeEventListener('yamu-dispatch-denied',denied);
+      for(const event of ['pointerdown','keydown','wheel','touchstart'])window.removeEventListener(event,activity);
+      document.removeEventListener('visibilitychange',check);
+    };
+  },[state,signOut]);
+  if(state==='checking')return <main className="main"><Brand/><p>{recoveryError||'Restoring dispatch session…'}</p>{recoveryError&&<><button onClick={()=>void recover()}>Retry</button><button onClick={signOut}>Sign out</button></>}</main>;
+  return state==='signed-in'?<Dispatch auth={auth} onSignOut={signOut}/>:<SignIn auth={auth} onReady={()=>{sessionStorage.setItem(activityKey,String(Date.now()));setState('signed-in');}}/>;
 }
 
 const root = createRoot(document.getElementById('root')!);
 if (apiUrl && supabaseUrl && supabaseKey) {
-  const auth = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, detectSessionInUrl: false } });
+  const auth = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: true, storage: window.sessionStorage, detectSessionInUrl: false } });
   root.render(<App auth={auth} />);
 } else {
   root.render(<><header><Brand /></header><main className="main"><h1>Dispatch setup</h1><p>Connect this console to its API and Supabase project to sign in.</p></main></>);
