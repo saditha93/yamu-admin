@@ -213,3 +213,37 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
   color: var(--ink-secondary);
 }
 .queue-pages > div { display: flex; align-items: center; gap: .65rem; }
+
+.section-tabs {
+  display: flex;
+  gap: .3rem;
+  overflow-x: auto;
+  padding: .3rem;
+  margin-bottom: .85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+}
+.section-tabs button {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  flex: 0 0 auto;
+  padding: .5rem .85rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-weight: 750;
+}
+.section-tabs button[aria-selected=true] {
+  border-color: var(--border);
+  background: var(--bg-surface);
+  color: var(--brand-primary);
+  box-shadow: var(--shadow-xs);
+}
+.driver-status-list { list-style: none; padding: 0; margin: 0; }
+.driver-status-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; padding: .6rem 0; }
+.driver-status-list li + li { border-top: 1px solid var(--border); }
+.section-tab-panel { animation: yamu-slide-up 260ms var(--ease-smooth); }
+@media (prefers-reduced-motion: reduce) { .section-tab-panel { animation: none; } }

@@ -10,7 +10,7 @@ import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
 import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { useEffect, useState, useCallback, type FormEvent } from 'react';
+import { useEffect, useState, useCallback, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {icons,logo} from './heritageAssets';
 import './heritage.css';
@@ -269,6 +269,25 @@ function Matching({ auth }: { auth: SupabaseClient }) {
   </details>;
 }
 
+function SectionTabs({id,label,tabs}:{id:string;label:string;tabs:{label:string;icon:keyof typeof icons;content:ReactNode}[]}){
+  const [selected,setSelected]=useState(0);
+  return <>
+    <div className="section-tabs" role="tablist" aria-label={label}>
+      {tabs.map((tab,index)=><button key={tab.label} type="button" id={id+'-tab-'+index}
+        role="tab" aria-selected={selected===index} aria-controls={id+'-panel'} tabIndex={selected===index?0:-1}
+        onClick={()=>setSelected(index)} onKeyDown={event=>{
+          const target=event.key==='ArrowRight'?(index+1)%tabs.length:event.key==='ArrowLeft'?(index+tabs.length-1)%tabs.length:event.key==='Home'?0:event.key==='End'?tabs.length-1:null;
+          if(target===null)return;
+          event.preventDefault();setSelected(target);
+          document.getElementById(id+'-tab-'+target)?.focus();
+        }}><Glyph name={tab.icon}/>{tab.label}</button>)}
+    </div>
+    <div id={id+'-panel'} role="tabpanel" aria-labelledby={id+'-tab-'+selected} key={selected} className="section-tab-panel">
+      {tabs[selected].content}
+    </div>
+  </>;
+}
+
 function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<void>}){
   const [busy,setBusy]=useState(false);
   const [feedback,setFeedback]=useState('');
@@ -462,10 +481,15 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       </div>
       <section className="dispatch-group" id="drivers" aria-labelledby="drivers-heading">
         <h2 id="drivers-heading">Drivers</h2>
-        <details className="surface matching"><summary>Driver availability</summary>
-                {(data?.drivers??[]).map(d=><p key={d.id}>{d.displayName} · {d.online?'Online':d.available?'Manual dispatch only':'Offline or on trip'}</p>)}
-              </details>
-        <Verification request={(path, body) => call(auth, path, body)} onChange={() => setRefresh(v => v + 1)} />
+        <SectionTabs id="driver-views" label="Driver views" tabs={[
+          {label:'Availability',icon:'car',content:<div className="surface matching">
+            {!data?<p role="status">Loading drivers…</p>:!data.drivers.length?<p>No drivers available.</p>:
+              <ul className="driver-status-list">{data.drivers.map(driver=><li key={driver.id}>
+                <strong>{driver.displayName}</strong><span className="status">{driver.online?'Online':driver.available?'Manual dispatch only':'Offline or on trip'}</span>
+              </li>)}</ul>}
+          </div>},
+          {label:'Document verification',icon:'fileCheck',content:<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>setRefresh(value=>value+1)} embedded/>},
+        ]}/>
       </section>
       <section className="dispatch-group" id="scheduled" aria-labelledby="scheduled-heading">
         <h2 id="scheduled-heading">Scheduled rides</h2>

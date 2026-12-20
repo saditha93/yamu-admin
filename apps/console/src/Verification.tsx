@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type Application = {
   driverId: string; revision: string; account: string; fullName: string; vehicle: string;
@@ -11,7 +11,7 @@ type Kind = keyof typeof docs;
 const root = 'admin/verifications';
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please retry.';
 
-export function Verification({ request, onChange }: { request: Request; onChange: () => void }) {
+export function Verification({ request, onChange, embedded=false }: { request: Request; onChange: () => void; embedded?:boolean }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Application[]>([]);
   const [selected, select] = useState('');
@@ -29,13 +29,8 @@ export function Verification({ request, onChange }: { request: Request; onChange
     catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
-  return <details className="surface matching" onToggle={e => {
-    setOpen(e.currentTarget.open);
-    if (e.currentTarget.open) void refresh();
-    else select('');
-  }}>
-    <summary>Driver &amp; vehicle verification</summary>
-    {open && <>
+  useEffect(()=>{if(embedded)void refresh();},[embedded]);
+  const content=<>
       <div>
         <strong>{busy ? 'Loading applications…' : rows.filter(r => r.status === 'pending').length + ' awaiting review'}</strong>
         <button className="secondary" disabled={busy} onClick={() => void refresh()}>Refresh applications</button>
@@ -53,7 +48,15 @@ export function Verification({ request, onChange }: { request: Request; onChange
         {row ? <Review key={row.revision} row={row} request={request}
           done={result => { onChange(); void refresh(result); }} /> : <p>Select an application to inspect its documents.</p>}
       </section>}
-    </>}
+  </>;
+  if(embedded)return <div className="surface matching">{content}</div>;
+  return <details className="surface matching" onToggle={event=>{
+    setOpen(event.currentTarget.open);
+    if(event.currentTarget.open)void refresh();
+    else select('');
+  }}>
+    <summary>Driver &amp; vehicle verification</summary>
+    {open&&content}
   </details>;
 }
 
