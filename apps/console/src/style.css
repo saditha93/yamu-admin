@@ -247,3 +247,9 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .driver-status-list li + li { border-top: 1px solid var(--border); }
 .section-tab-panel { animation: yamu-slide-up 260ms var(--ease-smooth); }
 @media (prefers-reduced-motion: reduce) { .section-tab-panel { animation: none; } }
+
+.dispatch-nav a[aria-current=page] { color: var(--bg-sidebar-active-ink); background: var(--bg-sidebar-active); }
+.dispatch-group { margin-top: 0; }
+.dispatch-group > h1, .page-title + .panels { margin-bottom: 1rem; }
+.page-title + .panels { margin-top: 1.25rem; }
+.summary-link { display: inline-flex; align-items: center; gap: .55rem; padding: .65rem .9rem; border-radius: var(--radius-sm); color: var(--ink); background: var(--grad-amber); font-weight: 750; text-decoration: none; }

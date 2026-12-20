@@ -311,8 +311,21 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
+const dispatchPages=['overview','rides','drivers','scheduled','pricing','finance','policies','safety'] as const;
+type DispatchPage=typeof dispatchPages[number];
+function dispatchPage():DispatchPage{
+  const page=window.location.hash.slice(1);
+  return dispatchPages.find(item=>item===page)??'overview';
+}
+
 function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
+  const [section,setSection]=useState(dispatchPage);
+  useEffect(()=>{
+    function navigate(){setSection(dispatchPage());window.scrollTo(0,0);}
+    window.addEventListener('hashchange',navigate);
+    return()=>window.removeEventListener('hashchange',navigate);
+  },[]);
   const [connectionError, setConnectionError] = useState('');
   const [feedback, setFeedback] = useState<{ tripId: string; message: string; expiresAt?: number }>();
   const [selectedId, setSelectedId] = useState('');
@@ -398,21 +411,27 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
     <header><Brand /><div className="header-actions">{environment !== 'production' && <span className="environment">{environment}</span>}<button className="secondary" onClick={onSignOut}>Sign out</button></div></header>
     <div className="dispatch-layout">
       <nav className="dispatch-nav" aria-label="Dispatch sections">
-        <a href="#overview"><Glyph name="dashboard"/>Overview</a>
-        <a href="#rides"><Glyph name="route"/>Recent rides</a>
-        <a href="#drivers"><Glyph name="car"/>Drivers</a>
-        <a href="#scheduled"><Glyph name="calendar"/>Scheduled rides</a>
-        <a href="#pricing"><Glyph name="cash"/>Pricing and promotions</a>
-        <a href="#finance"><Glyph name="chart"/>Finance</a>
-        <a href="#policies"><Glyph name="settings"/>Dispatch policies</a>
-        <a href="#safety"><Glyph name="shield"/>Safety and support</a>
+        <a href="#overview" aria-current={section==='overview'?'page':undefined}><Glyph name="dashboard"/>Overview</a>
+        <a href="#rides" aria-current={section==='rides'?'page':undefined}><Glyph name="route"/>Recent rides</a>
+        <a href="#drivers" aria-current={section==='drivers'?'page':undefined}><Glyph name="car"/>Drivers</a>
+        <a href="#scheduled" aria-current={section==='scheduled'?'page':undefined}><Glyph name="calendar"/>Scheduled rides</a>
+        <a href="#pricing" aria-current={section==='pricing'?'page':undefined}><Glyph name="cash"/>Pricing and promotions</a>
+        <a href="#finance" aria-current={section==='finance'?'page':undefined}><Glyph name="chart"/>Finance</a>
+        <a href="#policies" aria-current={section==='policies'?'page':undefined}><Glyph name="settings"/>Dispatch policies</a>
+        <a href="#safety" aria-current={section==='safety'?'page':undefined}><Glyph name="shield"/>Safety and support</a>
       </nav>
-    <main className="main" id="overview">
-      <div className="page-title"><h1>Ride dispatch</h1>
+    <main className="main" id="dispatch-content">
+      {section==='overview'&&<section aria-labelledby="overview-title">
+      <div className="page-title"><h1 id="overview-title">Overview</h1>
         <div className="refresh"><span>{data ? 'Updated at ' + time.format(data.checkedAt) : 'Connecting'}</span><button className="secondary" onClick={() => setRefresh(value => value + 1)}><Glyph name="refresh"/> Refresh</button></div></div>
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="summary"><div><dt>Waiting for driver</dt><dd>{data ? waiting : '—'}</dd></div><div><dt>Active rides</dt><dd>{data ? active : '—'}</dd></div><div><dt>Online drivers</dt><dd>{data ? data.drivers.filter(d=>d.online && d.available).length : '—'}</dd></div></dl>
-      <div className="panels" id="rides">
+        <a className="summary-link" href="#rides">Open recent rides <Glyph name="route"/></a>
+      </section>}
+      {section==='rides'&&<section aria-labelledby="dispatch-rides-title">
+      <div className="page-title"><h1 id="dispatch-rides-title">Ride dispatch</h1><button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button></div>
+      {connectionError&&<p className="error" role="alert">{connectionError}</p>}
+      <div className="panels">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
             <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); changePage(1); }}>All rides</button>
@@ -479,8 +498,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
         </section>
       </div>
-      <section className="dispatch-group" id="drivers" aria-labelledby="drivers-heading">
-        <h2 id="drivers-heading">Drivers</h2>
+      </section>}
+      {section==='drivers'&&<section className="dispatch-group" aria-labelledby="drivers-heading">
+        <h1 id="drivers-heading">Drivers</h1>
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">
             {!data?<p role="status">Loading drivers…</p>:!data.drivers.length?<p>No drivers available.</p>:
@@ -490,37 +510,37 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           </div>},
           {label:'Document verification',icon:'fileCheck',content:<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>setRefresh(value=>value+1)} embedded/>},
         ]}/>
-      </section>
-      <section className="dispatch-group" id="scheduled" aria-labelledby="scheduled-heading">
-        <h2 id="scheduled-heading">Scheduled rides</h2>
+      </section>}
+      {section==='scheduled'&&<section className="dispatch-group" aria-labelledby="scheduled-heading">
+        <h1 id="scheduled-heading">Scheduled rides</h1>
         <Schedules request={(path,body)=>call(auth,path,body)} />
-      </section>
-      <section className="dispatch-group" id="pricing" aria-labelledby="pricing-heading">
-        <h2 id="pricing-heading">Pricing and promotions</h2>
+      </section>}
+      {section==='pricing'&&<section className="dispatch-group" aria-labelledby="pricing-heading">
+        <h1 id="pricing-heading">Pricing and promotions</h1>
         <Categories request={(path,body)=>call(auth,path,body)}/>
         <MapRates auth={auth} />
         <Promotions request={(path,body)=>call(auth,path,body)}/>
-      </section>
-      <section className="dispatch-group" id="finance" aria-labelledby="finance-heading">
-        <h2 id="finance-heading">Finance</h2>
+      </section>}
+      {section==='finance'&&<section className="dispatch-group" aria-labelledby="finance-heading">
+        <h1 id="finance-heading">Finance</h1>
         <Finance request={(path,body)=>call(auth,path,body)}/>
-      </section>
-      <section className="dispatch-group" id="policies" aria-labelledby="policies-heading">
-        <h2 id="policies-heading">Dispatch policies</h2>
+      </section>}
+      {section==='policies'&&<section className="dispatch-group" aria-labelledby="policies-heading">
+        <h1 id="policies-heading">Dispatch policies</h1>
         <Matching auth={auth} />
         <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
         <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{
             const position=trips.findIndex(trip=>trip.id===id);
             setSearch('');setFilter('all');changePage(position<0?1:Math.floor(position/pageSize)+1);
-            setSelectedId(id);document.getElementById('details-heading')?.focus();
+            setSelectedId(id);window.location.hash='rides';
           }}/>
         <PlaceSettings request={(path, body) => call(auth, path, body)} />
-      </section>
-      <section className="dispatch-group" id="safety" aria-labelledby="safety-heading">
-        <h2 id="safety-heading">Safety and support</h2>
+      </section>}
+      {section==='safety'&&<section className="dispatch-group" aria-labelledby="safety-heading">
+        <h1 id="safety-heading">Safety and support</h1>
         <Safety request={(path,body)=>call(auth,path,body)} />
         <Support request={(path, body) => call(auth, path, body)} />
-      </section>
+      </section>}
     </main>
     </div>
   </div>;
