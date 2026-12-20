@@ -1,5 +1,5 @@
 import {useEffect,useState,useRef,type FormEvent} from 'react';
-type Balance={driverId:string;name:string;grossMinor:number;commissionMinor:number;netMinor:number;settledMinor:number;adjustedMinor:number;balanceMinor:number};
+type Balance={driverId:string;name:string;grossMinor:number;commissionMinor:number;discountMinor:number;paidMinor:number;netMinor:number;settledMinor:number;adjustedMinor:number;balanceMinor:number};
 type Entry={id:string;driverId:string;actorId:string;kind:string;amountMinor:number;reference:string;createdAt:string};
 type Data={balances:Balance[];rates:{code:string;name:string;bps:number}[];entries:Entry[];changes:{code:string;actorId:string;previousBps:number;newBps:number;createdAt:string}[]};
 const money=(n:number)=>new Intl.NumberFormat('en-LK',{style:'currency',currency:'LKR'}).format(n/100);
@@ -37,8 +37,8 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
  <strong>{r.name}</strong><label>Commission %<input name="rate" type="number" required min="0" max="100" step="0.01" defaultValue={r.bps/100}/></label>
  <button className="primary" disabled={busy}>Save commission</button></form>)}
  <h3>Driver balances</h3>{data?.balances.map(b=><form className="receipt" key={b.driverId} onSubmit={e=>void record(e,b.driverId)}>
- <strong>{b.name}</strong><p>Gross {money(b.grossMinor)} · Commission {money(b.commissionMinor)} · Net {money(b.netMinor)}</p><p>Settled {money(b.settledMinor)} · Adjustments {money(b.adjustedMinor)}</p><strong>Outstanding {money(b.balanceMinor)}</strong>
- <label>Transaction<select name="kind"><option value="settlement">Cash settlement received</option><option value="adjustment">Balance adjustment</option></select></label>
+ <strong>{b.name}</strong><p>Gross {money(b.grossMinor)} · Commission {money(b.commissionMinor)} · Net {money(b.netMinor)}</p><p>Platform-funded discounts {money(b.discountMinor)} · Paid {money(b.paidMinor)} · Settled {money(b.settledMinor)} · Adjustments {money(b.adjustedMinor)}</p><strong>{b.balanceMinor<0?'Platform owes driver':'Outstanding'} {money(Math.abs(b.balanceMinor))}</strong>
+ <label>Transaction<select name="kind"><option value="settlement">Cash settlement received</option><option value="payout">Platform payout recorded</option><option value="adjustment">Balance adjustment</option></select></label>
  <label>Amount (LKR)<input name="amount" type="number" step="0.01" required/></label>
  <label>Receipt reference or adjustment reason<input name="reference" required minLength={3} maxLength={200}/></label>
  <button className="primary" disabled={busy}>Record transaction</button></form>)}

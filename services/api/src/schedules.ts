@@ -43,7 +43,7 @@ export class ScheduleController {
     const {quoteId,pickupAt}=parsed.data;
     await this.db.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,12))',[actor.id]);
-      const quote=await c.query('SELECT id FROM yamu.quotes WHERE id=$1 AND rider_id=$2 FOR UPDATE',[quoteId,actor.id]);
+      const quote=await c.query('SELECT id FROM yamu.quotes WHERE id=$1 AND rider_id=$2 AND promotion_code IS NULL FOR UPDATE',[quoteId,actor.id]);
       if (!quote.rowCount) throw new ConflictException('Request a new fare.');
       const prior=await c.query('SELECT pickup_at=$2 AS same FROM yamu.scheduled_rides WHERE quote_id=$1',[quoteId,pickupAt]);
       if (prior.rows[0]?.same) return;

@@ -1,3 +1,4 @@
+import {Promotions} from './Promotions';
 import {ConcurrentRides} from './ConcurrentRides';
 import {PickupPolicy} from './PickupPolicy';
 import {Finance} from './Finance';
@@ -14,7 +15,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = { waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = { categoryCode?:string; id: string; displayName: string; available: boolean; online?:boolean };
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -330,6 +331,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       <Categories request={(path,body)=>call(auth,path,body)}/>
       <Finance request={(path,body)=>call(auth,path,body)}/>
       <PickupPolicy request={(path,body)=>call(auth,path,body)}/>
+      <Promotions request={(path,body)=>call(auth,path,body)}/>
       <ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{setSelectedId(id);setFeedback(undefined);setDriverId('');}}/>
       <MapRates auth={auth} />
       <PlaceSettings request={(path, body) => call(auth, path, body)} />
@@ -351,6 +353,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {selected ? <>
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            {!!selected.discountMinor&&<p>Original {currency.format((selected.originalFareMinor??selected.fareMinor)/100)} · Discount {currency.format(selected.discountMinor/100)}</p>}
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
             {selected.searchUntil && <p>Searching until {time.format(new Date(selected.searchUntil))}</p>}

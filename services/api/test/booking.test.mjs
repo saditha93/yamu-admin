@@ -1143,3 +1143,73 @@ test('explicit additional passenger bookings are isolated and limited to three a
  assert.equal((await call('rider2','/v1/trips/active')).body.trips.length,2);
  for(const trip of active.trips.filter(t=>t.id!==other.id))await call('rider2','/v1/trips/'+trip.id+'/cancel',{reason:'Plans changed'});
 });
+
+test('campaign preview, redemption limits and driver compensation reconcile',async()=>{
+ const campaign={code:'QA2026',enabled:true,percent:10,fixedMinor:0,expiresAt:new Date(Date.now()+3600000).toISOString(),maxUses:1,perRider:1,budgetMinor:100000,firstRide:false,categoryCode:'standard',routeId:null};
+ assert.equal((await call('rider','/v1/admin/promotions',campaign)).status,403);
+ assert.equal((await call('dispatcher','/v1/admin/promotions',campaign)).status,200);
+ const quoteId=await makeQuote('rider2');
+ const preview=await call('rider2','/v1/promotions/preview',{quoteId,code:campaign.code});
+ assert.equal(preview.status,200);
+ assert.equal(preview.body.discountMinor,Math.round(preview.body.originalFareMinor*.1));
+ assert.equal((await call('rider','/v1/promotions/preview',{quoteId,code:campaign.code})).status,409);
+ const booked=await call('rider2','/v1/trips',{quoteId,discountMinor:preview.body.discountMinor});
+ assert.equal(booked.status,200);
+ assert.equal(booked.body.fareMinor,preview.body.fareMinor);
+ assert.equal((await call('rider2','/v1/trips',{quoteId,discountMinor:preview.body.discountMinor})).body.id,booked.body.id);
+ const other=await makeQuote('rider');
+ assert.equal((await call('rider','/v1/promotions/preview',{quoteId:other,code:campaign.code})).status,409);
+ const before=(await call('driver2','/v1/finance')).body.balance;
+ const track='/v1/drivers/me/tracking';
+ const {lease}=(await call('driver2',track,{action:'start'})).body;
+ await call('driver2',track,{action:'fix',lease,point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+ const offer=await call('dispatcher','/v1/admin/trips/'+booked.body.id+'/offers',{driverId:ids.driver2});
+ assert.equal(offer.status,200);
+ await call('driver2','/v1/offers/'+offer.body.id+'/accept',{});
+ const path='/v1/trips/'+booked.body.id;
+ await call('driver2',path+'/arrive',{});
+ await call('driver2',path+'/start',{pin:(await call('rider2',path)).body.pickupPin});
+ assert.equal((await call('driver2',path+'/complete',{})).body.fareMinor,preview.body.fareMinor);
+ const after=(await call('driver2','/v1/finance')).body.balance;
+ assert.equal(after.grossMinor-before.grossMinor,preview.body.originalFareMinor);
+ assert.equal(after.discountMinor-before.discountMinor,preview.body.discountMinor);
+ assert.equal(after.balanceMinor-before.balanceMinor,-preview.body.discountMinor);
+ assert.equal((await call('dispatcher','/v1/admin/promotions')).body.campaigns.find(p=>p.code===campaign.code).completed,preview.body.discountMinor);
+ await call('driver2',track,{action:'stop',lease});
+});
+
+test('referrals reward a referrer only after an eligible first completed ride',async()=>{
+ const fresh=randomUUID();
+ await db.query("INSERT INTO yamu.accounts(id,display_name,role) VALUES($1,'New Rider','rider')",[fresh]);
+ tokens.newRider=await new SignJWT({aal:'aal1'})
+  .setIssuer('http://127.0.0.1:'+auth.address().port+'/auth/v1').setAudience('authenticated').setSubject(fresh).setExpirationTime('10m')
+  .setProtectedHeader({alg:'ES256',kid:'test'}).sign(privateKey);
+ const settings='/v1/admin/promotions';
+ assert.equal((await call('dispatcher',settings,{action:'referral',enabled:true,rewardMinor:5000,budgetMinor:5000})).status,200);
+ const referrer=(await call('rider','/v1/referrals')).body;
+ const own=(await call('newRider','/v1/referrals')).body;
+ assert.equal((await call('newRider','/v1/referrals',{code:own.code})).status,409);
+ assert.equal((await call('newRider','/v1/referrals',{code:referrer.code})).status,200);
+ assert.equal((await call('newRider','/v1/referrals',{code:referrer.code})).status,200);
+ assert.equal((await call('rider','/v1/referrals')).body.rewards.length,0);
+ const booked=await call('newRider','/v1/trips',{quoteId:await makeQuote('newRider')});
+ assert.equal(booked.status,200);
+ const track='/v1/drivers/me/tracking';
+ const {lease}=(await call('driver2',track,{action:'start'})).body;
+ await call('driver2',track,{action:'fix',lease,point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+ const offer=await call('dispatcher','/v1/admin/trips/'+booked.body.id+'/offers',{driverId:ids.driver2});
+ assert.equal(offer.status,200);
+ await call('driver2','/v1/offers/'+offer.body.id+'/accept',{});
+ const path='/v1/trips/'+booked.body.id;
+ await call('driver2',path+'/arrive',{});
+ await call('driver2',path+'/start',{pin:(await call('newRider',path)).body.pickupPin});
+ assert.equal((await call('driver2',path+'/complete',{})).status,200);
+ assert.equal((await call('driver2',path+'/complete',{})).status,200);
+ const reward=(await call('rider','/v1/referrals')).body.rewards;
+ assert.equal(reward.length,1);
+ assert.equal(reward[0].rewardMinor,5000);
+ assert.equal((await call('newRider','/v1/promotions/preview',{quoteId:await makeQuote('newRider'),code:reward[0].code})).status,409);
+ const preview=await call('rider','/v1/promotions/preview',{quoteId:await makeQuote('rider'),code:reward[0].code});
+ assert.equal(preview.body.discountMinor,5000);
+ await call('driver2',track,{action:'stop',lease});
+});

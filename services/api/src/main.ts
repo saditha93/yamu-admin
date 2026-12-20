@@ -1,3 +1,4 @@
+import {PromotionsController} from './promotions.js';
 import {ConcurrentPolicyController} from './concurrent-policy.js';
 import {PickupPolicyController} from './pickup-policy.js';
 import {FinanceController} from './finance.js';
@@ -91,10 +92,11 @@ class BookingController {
     const input = validate(z.strictObject({
       quoteId: z.uuid(),
       additionalRide: z.boolean().optional(),
+      discountMinor:z.int().min(0).optional(),
       guestName: z.string().trim().min(2).max(60)
         .regex(/^[\p{L}\p{M}][\p{L}\p{M} .’'\-\u200C\u200D]*$/u).optional(),
     }), body);
-    return this.booking.book(actor, input.quoteId, input.guestName,input.additionalRide);
+    return this.booking.book(actor, input.quoteId, input.guestName,input.additionalRide,input.discountMinor);
   }
 
   @Get('receipts')
@@ -227,7 +229,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [HealthController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
