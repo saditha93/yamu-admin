@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, HttpCode, Injectable, Post, Req,
+  BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Header, HttpCode, Injectable, Post, Req, UseGuards,
   ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
@@ -83,5 +83,32 @@ export class MobileRegistrationController {
       'SELECT yamu.register_mobile_account($1,$2,$3) AS registered',[subject,input.data.role,input.data.name]);
     if(!result.rows[0]?.registered)throw new ForbiddenException('Unable to register this account.');
     return {role:input.data.role};
+  }
+}
+
+@Controller('v1/account/profile')
+@UseGuards(AccountGuard)
+export class MobileProfileController {
+  constructor(private readonly db: Database) {}
+
+  @Get()
+  @Header('Cache-Control','private, no-store')
+  async profile(@Req() {actor}: ActorRequest) {
+    if(actor.role==='dispatcher') throw new ForbiddenException();
+    return (await this.db.pool.query('SELECT display_name AS name FROM yamu.accounts WHERE id=$1 AND enabled',[actor.id])).rows[0];
+  }
+
+  @Post()
+  @HttpCode(200)
+  @Header('Cache-Control','private, no-store')
+  async update(@Req() {actor}: ActorRequest,@Body() body:unknown) {
+    if(actor.role==='dispatcher') throw new ForbiddenException();
+    const input=z.strictObject({name:z.string().trim().min(2).max(100).regex(/^[^\p{Cc}]+$/u)}).safeParse(body);
+    if(!input.success) throw new BadRequestException('Enter a valid display name.');
+    const result=await this.db.pool.query(
+      'UPDATE yamu.accounts SET display_name=$2 WHERE id=$1 AND enabled AND role=$3 RETURNING display_name AS name',
+      [actor.id,input.data.name,actor.role]);
+    if(!result.rowCount) throw new ForbiddenException();
+    return result.rows[0];
   }
 }

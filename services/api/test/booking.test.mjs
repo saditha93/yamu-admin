@@ -100,6 +100,18 @@ test('checks health, identity, role and dispatcher MFA', async () => {
   assert.deepEqual(drivers.body.filter(driver => [ids.driver, ids.driver2].includes(driver.id)).map(driver => driver.displayName), ['driver','driver2']);
 });
 
+test('mobile profiles are private, can edit only their own display name and preserve role',async()=>{
+  const path='/v1/account/profile';
+  assert.equal((await call(null,path)).status,401);
+  assert.equal((await call('dispatcher',path)).status,403);
+  assert.equal((await call('rider',path)).body.name,'rider');
+  assert.equal((await call('rider',path,{name:' ',role:'driver'})).status,400);
+  assert.equal((await call('rider',path,{name:'Updated Rider'})).body.name,'Updated Rider');
+  assert.equal((await call('driver',path)).body.name,'driver');
+  assert.equal((await call('rider','/v1/me')).body.role,'rider');
+  await call('rider',path,{name:'rider'});
+});
+
 test('registration requires recent OTP and a confirmed phone, and preserves an existing role',async()=>{
   const {port}=auth.address();
   const id=randomUUID();
