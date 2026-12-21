@@ -13,7 +13,7 @@ import { PlaceSettings } from './PlaceSettings';
 import { Support } from './Support';
 import { Verification } from './Verification';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { useEffect, useState, useCallback, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useCallback, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {icons,logo} from './heritageAssets';
 import './heritage.css';
@@ -58,9 +58,9 @@ class DispatchAccessError extends Error {}
 async function call<T>(auth: SupabaseClient, path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const { data } = await auth.auth.getSession();
   if (!data.session) throw new Error('Sign in to continue.');
-  const endpoint = import.meta.env.PROD && environment === 'staging'
-    ? '/api/dispatch?path=' + encodeURIComponent(path)
-    : new URL('/v1/' + path, apiUrl);
+  const endpoint = environment !== 'staging'
+    ? new URL('/v1/' + path, apiUrl)
+    : import.meta.env.DEV ? '/v1/' + path : '/api/dispatch?path=' + encodeURIComponent(path);
   const response = await fetch(endpoint, {
     method: body ? 'POST' : 'GET',
     cache: 'no-store',
@@ -224,7 +224,16 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
             <label htmlFor="staff-password">Password</label>
             <div>
               <input id="staff-password" type={showPassword?'text':'password'} name="password" autoComplete="current-password" required />
-              <button className="secondary" type="button" aria-controls="staff-password" onClick={()=>setShowPassword(visible=>!visible)}>{showPassword?'Hide password':'Show password'}</button>
+              <button className="secondary password-visibility" type="button" aria-controls="staff-password"
+                aria-label={showPassword?'Hide password':'Show password'} title={showPassword?'Hide password':'Show password'}
+                onClick={()=>setShowPassword(visible=>!visible)}>
+                <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                  {showPassword && <path d="M3 3L21 21" />}
+                </svg>
+              </button>
             </div>
           </div>
         </>}
@@ -442,6 +451,36 @@ function exportTrips(trips:Trip[]){
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
+function RideTrends({trips}:{trips:Trip[]}){
+  const dayFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Colombo',year:'numeric',month:'2-digit',day:'2-digit'});
+  const labelFormat=new Intl.DateTimeFormat('en-LK',{month:'short',day:'numeric',timeZone:'UTC'});
+  const today=dayFormat.format(new Date());
+  const end=Date.parse(today+'T00:00:00Z');
+  const days=Array.from({length:7},(_,index)=>{
+    const date=new Date(end-(6-index)*86400000);
+    const key=date.toISOString().slice(0,10);
+    const matches=trips.filter(trip=>dayFormat.format(new Date(trip.updatedAt))===key);
+    const cash=trips.filter(trip=>trip.cashRecordedAt&&dayFormat.format(new Date(trip.cashRecordedAt))===key);
+    return {key,label:labelFormat.format(date),rides:matches.length,
+      fare:cash.reduce((sum,t)=>sum+t.fareMinor,0)/100};
+  });
+  return <div className="analytics-trends">
+    {([{title:'Recent ride activity',values:days.map(d=>d.rides),format:(n:number)=>String(n),color:'var(--brand-primary)'},
+      {title:'Recorded cash fares (LKR)',values:days.map(d=>d.fare),format:(n:number)=>n.toLocaleString('en-LK',{maximumFractionDigits:2}),color:'var(--vivid-emerald)'}]).map(chart=>{
+      const peak=Math.max(1,...chart.values);
+      return <section className="surface trend-card" key={chart.title}>
+        <h2>{chart.title}</h2><p className="muted">Last 7 days · recent dispatch records</p>
+        <div className="trend-columns" role="group" aria-label={chart.title}>
+          {days.map((day,index)=><div className="trend-column" key={day.key} title={day.label+' · '+chart.format(chart.values[index])}>
+            <div className="trend-bar-area"><span aria-hidden="true" style={{height:Math.max(2,chart.values[index]/peak*100)+'%',background:chart.color}}/></div>
+            <span className="trend-value">{chart.format(chart.values[index])}</span><span className="trend-label">{day.label}</span>
+          </div>)}
+        </div>
+      </section>;
+    })}
+  </div>;
+}
+
 function Analytics({trips}:{trips:Trip[]}){
   const completed=trips.filter(trip=>trip.status==='completed');
   const cancelled=trips.filter(trip=>trip.status==='cancelled');
@@ -458,6 +497,7 @@ function Analytics({trips}:{trips:Trip[]}){
   }
   return <>
     <p>Showing the latest {trips.length} rides in dispatch.</p>
+    <RideTrends trips={trips}/>
     {!!trips.length&&<SectionTabs id="analytics-views" label="Analytics views" tabs={[
       {label:'Ride outcomes',icon:'chart',content:<section className="surface matching analytics-chart">
         <h2>Ride outcomes</h2>
@@ -494,6 +534,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
   const [connectionError, setConnectionError] = useState('');
   const [feedback, setFeedback] = useState<{ tripId: string; message: string; expiresAt?: number }>();
   const [selectedId, setSelectedId] = useState('');
+  const rideDialog=useRef<HTMLDialogElement>(null);
   const [driverId, setDriverId] = useState('');
   const [page,setPage]=useState(1);
   const [search,setSearch]=useState('');
@@ -542,7 +583,13 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
   const currentPage=Math.min(page,pageCount);
   const first=(currentPage-1)*pageSize;
   const visibleRides=shown.slice(first,first+pageSize);
-  const selected=(selectedId&&shown.find(trip=>trip.id===selectedId))||visibleRides[0];
+  const selected=trips.find(trip=>trip.id===selectedId);
+  const showRideDetails=section==='rides'&&!!selected;
+  useEffect(()=>{
+    const dialog=rideDialog.current;
+    if(showRideDetails&&!dialog?.open)dialog?.showModal();
+    if(!showRideDetails&&dialog?.open)dialog.close();
+  },[showRideDetails]);
   function changePage(next:number){
     setPage(next);setSelectedId('');setDriverId('');setFeedback(undefined);
   }
@@ -576,7 +623,10 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
   return <div className="workspace">
     <div className="admin-shell">
       <aside className="admin-sidebar">
-        <Brand/>
+        <div className="brand-lockup">
+          <span className="brand-logo-slot" aria-hidden="true" dangerouslySetInnerHTML={{__html:logo}}/>
+          <div className="brand-wordmark"><strong>yamu.taxi</strong><span>Admin Command</span></div>
+        </div>
         <nav className="admin-nav-group" aria-label="Dispatch sections">
           {[
             {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
@@ -587,11 +637,15 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
             <span className="admin-nav-label">{group.label}</span>
             {group.links.filter(([id])=>pages.includes(id as DispatchPage)).map(([id,label,icon])=><a className={'admin-nav-btn'+(section===id?' active':'')} href={'#'+id} key={id} aria-current={section===id?'page':undefined}>
               <span className="nav-left"><Glyph name={icon as keyof typeof icons}/>{label}</span>
+              {id==='rides'&&active+waiting>0&&<span className="admin-nav-count" aria-label={`${active+waiting} open rides`}>{active+waiting}</span>}
             </a>)}
           </div>)}
         </nav>
         <footer className="admin-sidebar-footer">
-          <EnvironmentLabel/>
+          <div className="admin-staff-status">
+            <EnvironmentLabel/>
+            <span className="admin-mfa-status"><Glyph name="shield"/> MFA verified</span>
+          </div>
           <button className="secondary" onClick={onSignOut}>Sign out</button>
         </footer>
       </aside>
@@ -600,7 +654,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           <div className="admin-topbar-title"><h1 id="dispatch-page-title">{dispatchTitles[section]}</h1></div>
           {(section==='overview'||section==='rides')&&<div className="refresh">
             {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
-            <button className="secondary" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/> Refresh</button>
+            <button className="secondary admin-icon-button" aria-label="Refresh rides" title="Refresh rides" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/></button>
           </div>}
         </header>
         <main className="admin-content" id="dispatch-content">
@@ -617,7 +671,18 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           <dd className="kpi-value">{data?metric.value:'—'}</dd>
         </div>)}
       </dl>
-        <a className="summary-link" href="#rides">Open recent rides <Glyph name="route"/></a>
+        {data&&<RideTrends trips={trips}/>}
+        <section className="surface overview-recent">
+          <div className="panel-head"><h2>Recent dispatch activity</h2><a className="summary-link" href="#rides">View all <Glyph name="route"/></a></div>
+          {!data?<Loading label="Loading recent rides…"/>:trips.length===0?<p className="empty">No rides yet.</p>:
+            <ul className="overview-ride-list">{trips.slice(0,5).map(trip=><li key={trip.id}>
+              <button type="button" onClick={()=>{setSelectedId(trip.id);setFilter('all');setSearch('');window.location.hash='rides';}}>
+                <span className="overview-ride-icon"><Glyph name="route"/></span>
+                <span><strong>{locationLabel(trip.pickup,'Pickup pin')} → {locationLabel(trip.dropoff,'Destination pin')}</strong><small>{receiptTime.format(new Date(trip.updatedAt))}</small></span>
+                <span className={'status '+trip.status}>{statuses[trip.status]}</span>
+              </button>
+            </li>)}</ul>}
+        </section>
       </section>}
       {section==='analytics'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         {connectionError&&<p className="error" role="alert">{connectionError}</p>}
@@ -626,7 +691,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       {section==='rides'&&<section aria-labelledby="dispatch-page-title">
       <div className="ride-actions"><button className="secondary" disabled={!shown.length} onClick={()=>exportTrips(shown)}><Glyph name="download"/> Export CSV</button></div>
       {connectionError&&<p className="error" role="alert">{connectionError}</p>}
-      <div className="panels">
+      <div className="ride-queue-layout">
         <section className="surface queue" aria-labelledby="queue-heading">
           <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
             <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); changePage(1); }}>All rides</button>
@@ -636,22 +701,28 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
             <input value={search} type="search" placeholder="Pickup, destination, passenger or driver" onChange={event=>{setSearch(event.target.value);changePage(1);}}/>
           </label>
           {visibleRides.length ? <ul className="trip-list">{visibleRides.map(trip => <li key={trip.id}>
-            <button aria-pressed={selected?.id === trip.id} onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
+            <button aria-haspopup="dialog" onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
               <div><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
               <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
             </button>
           </li>)}</ul> : <>{data||connectionError?<p className="empty">{data?'No rides in this view.':'Refresh to try again.'}</p>:<Loading label="Loading rides…"/>}</>}
           {!!shown.length&&<nav className="queue-pages" aria-label="Recent rides pages">
             <p role="status">{first+1}–{first+visibleRides.length} of {shown.length} recent rides</p>
-            <div><button className="secondary" disabled={currentPage===1} onClick={()=>changePage(currentPage-1)}>Previous</button>
+            <div><button className="secondary admin-icon-button page-previous" aria-label="Previous page" title="Previous page" disabled={currentPage===1} onClick={()=>changePage(currentPage-1)}><Glyph name="navigation"/></button>
               <span>Page {currentPage} of {pageCount}</span>
-              <button className="secondary" disabled={currentPage===pageCount} onClick={()=>changePage(currentPage+1)}>Next</button>
+              <button className="secondary admin-icon-button page-next" aria-label="Next page" title="Next page" disabled={currentPage===pageCount} onClick={()=>changePage(currentPage+1)}><Glyph name="navigation"/></button>
             </div>
           </nav>}
         </section>
-        <section className="surface details" aria-labelledby="details-heading">
-          <h2 id="details-heading" tabIndex={-1}>Ride details</h2>
-          {selected ? <>
+        <dialog ref={rideDialog} className="surface ride-dialog" aria-labelledby="details-heading"
+          onCancel={event=>{if(sending)event.preventDefault();}}
+          onClose={()=>{if(section==='rides')setSelectedId('');}}>
+          <div className="ride-dialog-heading">
+            <h2 id="details-heading">Ride details</h2>
+            <button type="button" className="secondary admin-icon-button" aria-label="Close ride details" disabled={sending}
+              onClick={()=>rideDialog.current?.close()}><Glyph name="x"/></button>
+          </div>
+          {selected && <div className="details">
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
             {!!selected.discountMinor&&<p>Original {currency.format((selected.originalFareMinor??selected.fareMinor)/100)} · Discount {currency.format(selected.discountMinor/100)}</p>}
@@ -690,8 +761,8 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
             </form>}
             {selected.status === 'requested' && !declined.some(d => d.id === driverId) && feedback?.tripId === selected.id &&
               <p className="feedback" role="status">{feedback.message}</p>}
-          </> : <p className="empty">Select a ride to see its route and dispatch options.</p>}
-        </section>
+          </div>}
+        </dialog>
       </div>
       </section>}
       {section==='drivers'&&scope==='verification'&&<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>{}} embedded/>}

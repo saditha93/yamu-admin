@@ -61,6 +61,28 @@ export class FeedbackController {
     return result.rows[0];
   }
 
+  @Get('earnings/weekly')
+  @Header('Cache-Control','private, no-store')
+  async weeklyEarnings(@Req() {actor}:ActorRequest) {
+    if (actor.role!=='driver') throw new ForbiddenException();
+    const result=await this.db.pool.query(`
+      WITH days AS (
+        SELECT generate_series(
+          date_trunc('week',now() AT TIME ZONE 'Asia/Colombo')::date,
+          (now() AT TIME ZONE 'Asia/Colombo')::date,
+          interval '1 day'
+        )::date AS day
+      )
+      SELECT to_char(d.day,'YYYY-MM-DD') AS day,
+        coalesce(sum(c.fare_minor),0)::float8 AS total,
+        count(c.trip_id)::int AS rides
+      FROM days d LEFT JOIN yamu.cash_receipts c
+        ON c.driver_id=$1 AND c.recorded_at >= d.day::timestamp AT TIME ZONE 'Asia/Colombo'
+        AND c.recorded_at < (d.day+1)::timestamp AT TIME ZONE 'Asia/Colombo'
+      GROUP BY d.day ORDER BY d.day`,[actor.id]);
+    return result.rows;
+  }
+
   @Post('reviews')
   @HttpCode(200)
   async rate(@Req() {actor}:ActorRequest,@Body() body:unknown) {

@@ -88,7 +88,7 @@ export class MobileRegistrationController {
     const proof=z.array(z.object({method:z.string(),timestamp:z.number()})).safeParse(methods);
     const now=Math.floor(Date.now()/1000);
     if(!proof.success||!proof.data.some(item=>item.method==='otp'&&item.timestamp<=now+30&&item.timestamp>=now-600)){
-      throw new ForbiddenException('Verify your phone number to register.');
+      throw new ForbiddenException('Verify your email or phone number to register.');
     }
     const input=z.strictObject({role:z.enum(['rider','driver']),name:z.string().trim().min(2).max(100)}).safeParse(body);
     if(!input.success)throw new BadRequestException('Enter your name to continue.');

@@ -60,6 +60,22 @@ class BookingController {
     return this.booking.searchAddress(actor,input.address,input.routeId);
   }
 
+  @Post('map-pin-address')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  pinAddress(@Req() {actor}:ActorRequest,@Body() body:unknown){
+    const input=validate(z.strictObject({routeId:z.uuid(),latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)}),body);
+    return this.booking.lookupPin(actor,input.routeId,{latitude:input.latitude,longitude:input.longitude});
+  }
+
+  @Post('map-preview')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  mapPreview(@Req() {actor}:ActorRequest,@Body() body:unknown){
+    const point=z.strictObject({latitude:z.number().min(-90).max(90),longitude:z.number().min(-180).max(180)});
+    return this.booking.mapPreview(actor,validate(z.strictObject({routeId:z.uuid(),pickup:point,dropoff:point,stops:z.array(point).max(3).optional()}),body));
+  }
+
   @Post('map-quotes')
   @Header('Cache-Control', 'no-store')
   mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
@@ -248,7 +264,9 @@ async function bootstrap() {
   app.enableShutdownHooks();
   const origins = process.env.CORS_ORIGIN?.split(',').map(origin => origin.trim()).filter(Boolean) ?? [];
   app.enableCors({ origin: origins, allowedHeaders: ['Content-Type', 'Authorization'] });
-  await app.listen(process.env.PORT ?? 3000);
+  const port=process.env.PORT ?? 3000;
+  if(environment==='local'&&!deployment) await app.listen(port,'127.0.0.1');
+  else await app.listen(port);
 }
 
 void bootstrap().catch(() => {

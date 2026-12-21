@@ -12,5 +12,25 @@ export default defineConfig(({ mode }) => {
       throw new Error('Configure this Vercel environment with its matching API and Supabase project.');
     }
   }
-  return {};
+  if (env.VITE_APP_ENV !== 'staging' || env.VITE_API_URL !== 'https://api-staging.yamu.taxi') return { server: { host: '127.0.0.1' } };
+
+  return {
+    server: {
+      host: '127.0.0.1',
+      proxy: {
+        '/v1/': {
+          target: 'https://api-staging.yamu.taxi',
+          changeOrigin: true,
+          configure(proxy) {
+            proxy.on('proxyReq', (outgoing, incoming) => {
+              const token = incoming.headers.authorization;
+              if (token?.startsWith('Bearer ')) {
+                outgoing.setHeader('x-vercel-trusted-oidc-idp-token', token.slice(7));
+              }
+            });
+          },
+        },
+      },
+    },
+  };
 });

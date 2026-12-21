@@ -1,5 +1,5 @@
 import {discount} from './promotions.js';
-import { roadDistance, mapsUsage, addressSearch, trafficDuration } from './google-maps.js';
+import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
 import { distance, price, type Pins, type Point, type Tariff } from './pricing.js';
@@ -183,6 +183,25 @@ export class Booking {
   async googleUsage(actor:Actor) {
     this.requireRole(actor,'dispatcher');
     return mapsUsage(this.db);
+  }
+
+  async lookupPin(actor:Actor,routeId:string,point:Point){
+    this.requireRole(actor,'rider');
+    const area=(await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0];
+    if(!area||distance(area,point)>area.radiusKm*1000)throw new ConflictException('Choose a pin inside the service area.');
+    return reverseGeocode(this.db,point);
+  }
+
+  async mapPreview(actor:Actor,input:Pins&{routeId:string}){
+    this.requireRole(actor,'rider');
+    const area=(await this.db.pool.query(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,
+      base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
+      WHERE id=$1 AND enabled AND map_enabled`,[input.routeId])).rows[0];
+    if(!area)throw new ConflictException('Map bookings are unavailable for this area.');
+    price(area,input,area);
+    const road=await roadDistance(this.db,input);
+    if(!road?.encodedPolyline)throw new ConflictException('Road route unavailable.');
+    return road;
   }
 
   async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string;categoryCode?:string }) {

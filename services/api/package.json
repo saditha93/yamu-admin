@@ -7,6 +7,8 @@
     "node": "24.x"
   },
   "scripts": {
+    "watch": "tsc --watch --preserveWatchOutput",
+    "dev": "node --watch --env-file=.env dist/main.js",
     "build": "tsc -p tsconfig.json",
     "start": "node --env-file-if-exists=.env dist/main.js",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
