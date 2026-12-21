@@ -1,3 +1,4 @@
+import { Privacy } from './Privacy';
 import {Promotions} from './Promotions';
 import {ConcurrentRides} from './ConcurrentRides';
 import {PickupPolicy} from './PickupPolicy';
@@ -711,6 +712,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         <SectionTabs id="safety-views" label="Safety and support views" tabs={[
           {label:'Safety and SOS',icon:'shield',content:<Safety request={(path,body)=>call(auth,path,body)}/>},
           {label:'Support and reviews',icon:'support',content:<Support request={(path,body)=>call(auth,path,body)} embedded/>},
+          {label:'Privacy requests',icon:'lock',content:<Privacy request={(path,body)=>call(auth,path,body)}/>},
         ]}/>
       </section>}
         </main>

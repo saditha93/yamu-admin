@@ -112,6 +112,22 @@ test('mobile profiles are private, can edit only their own display name and pres
   await call('rider',path,{name:'rider'});
 });
 
+test('privacy requests are scoped, duplicate-safe and reviewed only by MFA staff',async()=>{
+  const path='/v1/account/privacy';
+  assert.equal((await call(null,path)).status,401);
+  const submitted=await call('rider',path,{kind:'deletion'});
+  assert.equal(submitted.status,200);
+  const id=submitted.body[0].id;
+  assert.equal((await call('rider',path,{kind:'deletion'})).body.length,1);
+  assert.equal((await call('driver',path)).body.length,0);
+  assert.equal((await call('rider','/v1/admin/privacy')).status,403);
+  assert.equal((await call('staffWithoutMfa','/v1/admin/privacy')).status,403);
+  assert.equal((await call('dispatcher','/v1/admin/privacy',{id,action:'closed',note:'Handled'})).status,409);
+  assert.equal((await call('dispatcher','/v1/admin/privacy',{id,action:'reviewing',note:'Review started'})).status,200);
+  assert.equal((await call('dispatcher','/v1/admin/privacy',{id,action:'closed',note:'Handled'})).status,200);
+  assert.equal((await call('rider',path)).body[0].status,'closed');
+});
+
 test('registration requires recent OTP and a confirmed phone, and preserves an existing role',async()=>{
   const {port}=auth.address();
   const id=randomUUID();
