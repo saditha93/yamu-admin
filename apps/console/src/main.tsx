@@ -1,3 +1,4 @@
+import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
 import {Promotions} from './Promotions';
 import {ConcurrentRides} from './ConcurrentRides';
@@ -66,6 +67,7 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
     headers: { Authorization: 'Bearer ' + data.session.access_token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if(response.status===403&&path!=='me')throw new Error('You do not have permission for this action.');
   if(response.status===401||response.status===403){window.dispatchEvent(new Event('yamu-dispatch-denied'));throw new DispatchAccessError('Sign in to continue.');}
   if(response.status>=500)throw new Error('Dispatch is temporarily unavailable. Try again shortly.');
   const result = await response.json().catch(()=>undefined);
@@ -97,8 +99,10 @@ function AuthenticatorCode(){
   </label>;
 }
 
-function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }) {
+function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:StaffScope) => void }) {
   const [showPassword,setShowPassword]=useState(false);
+  const [invite,setInvite]=useState('');
+  const [inviteMode,setInviteMode]=useState(false);
   const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string; name?:string }>();
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
@@ -162,11 +166,12 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
         setFactor({ id: factor.id });
         setVerified(true);
       }
-      const user = await call<{ role: string }>(auth, 'me').catch(() => {
+      if(inviteMode&&invite.trim()){await call(auth,'staff/redeem',{token:invite.trim()});setInvite('');}
+      const user = await call<{ role: string;scope:StaffScope }>(auth, 'me').catch(() => {
         throw new Error('Could not confirm dispatch access. Retry when the service is available.');
       });
       if (user.role !== 'dispatcher') throw new Error('This account does not have dispatch access.');
-      onReady();
+      onReady(user.scope);
     } catch (failure) {
       if (!factor) await auth.auth.signOut({ scope: 'local' });
       setError(failure instanceof Error ? failure.message : 'Could not sign in.');
@@ -201,8 +206,11 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           </div>}
           <AuthenticatorCode key={factor.id}/>
         </> : <>
-          <h2>Sign in to Yamu Admin</h2>
+          <div className="filters"><button type="button" className="secondary" aria-pressed={!inviteMode} onClick={()=>setInviteMode(false)}>Sign in</button><button type="button" className="secondary" aria-pressed={inviteMode} onClick={()=>setInviteMode(true)}>Staff invitation</button></div>
+          <h2>{inviteMode?'Accept staff invitation':'Sign in to Yamu Admin'}</h2>
+          {inviteMode&&<label>Invitation code<input value={invite} onChange={e=>setInvite(e.target.value)} required minLength={43} maxLength={43}/></label>}
           <p>Use your invited staff account. New staff access is issued by your administrator.</p>
+          {inviteMode&&<p>Confirm your work email and set your password with your administrator before redeeming an invitation.</p>}
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
           <div className="password-field">
             <label htmlFor="staff-password">Password</label>
@@ -214,6 +222,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
         </>}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}><Glyph name={factor?'shield':'lock'}/> {busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
+        {factor&&!verified&&<p>Lost your authenticator? Contact your administrator for identity verification and a secure reset.</p>}
         {factor && <button className="secondary" type="button" disabled={busy} onClick={async () => {
           await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerified(false); setError('');
         }}>Back to sign-in</button>}
@@ -387,7 +396,7 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
-const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety'] as const;
+const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff'] as const;
 type DispatchPage=typeof dispatchPages[number];
 const dispatchTitles:Record<DispatchPage,string>={
   overview:'Overview',
@@ -399,6 +408,7 @@ const dispatchTitles:Record<DispatchPage,string>={
   finance:'Finance',
   policies:'Zones, Surge & Rules',
   safety:'Safety, SOS & Support',
+  staff:'Staff access',
 };
 function dispatchPage():DispatchPage{
   const page=window.location.hash.slice(1);
@@ -462,11 +472,13 @@ function Analytics({trips}:{trips:Trip[]}){
   </>;
 }
 
-function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => void }) {
+function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut: () => void; scope:StaffScope }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
-  const [section,setSection]=useState(dispatchPage);
+  const pages=scope==='admin'?dispatchPages:scope==='dispatch'?['overview','analytics','rides','scheduled']:scope==='finance'?['finance']:scope==='verification'?['drivers']:['safety'];
+  const allowedPage=()=>pages.includes(dispatchPage())?dispatchPage():pages[0] as DispatchPage;
+  const [section,setSection]=useState(allowedPage);
   useEffect(()=>{
-    function navigate(){setSection(dispatchPage());window.scrollTo(0,0);}
+    function navigate(){setSection(allowedPage());window.scrollTo(0,0);}
     window.addEventListener('hashchange',navigate);
     return()=>window.removeEventListener('hashchange',navigate);
   },[]);
@@ -480,6 +492,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
   const [refresh, setRefresh] = useState(0);
   const [sending, setSending] = useState(false);
   useEffect(() => {
+    if(scope!=='admin'&&scope!=='dispatch')return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -506,7 +519,7 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
       controller.abort();
       clearTimeout(timer);
     };
-  }, [auth, refresh]);
+  }, [auth, refresh,scope]);
 
   const trips = data?.trips ?? [];
   const waiting = trips.filter(trip => trip.status === 'requested').length;
@@ -559,10 +572,11 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
           {[
             {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
             {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['safety','Safety, SOS & Support','shield']]},
+            {label:'Staff',links:[['staff','Staff access','users']]},
             {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Zones, Surge & Rules','settings']]},
           ].map(group=><div className="admin-nav-group" key={group.label}>
             <span className="admin-nav-label">{group.label}</span>
-            {group.links.map(([id,label,icon])=><a className={'admin-nav-btn'+(section===id?' active':'')} href={'#'+id} key={id} aria-current={section===id?'page':undefined}>
+            {group.links.filter(([id])=>pages.includes(id as DispatchPage)).map(([id,label,icon])=><a className={'admin-nav-btn'+(section===id?' active':'')} href={'#'+id} key={id} aria-current={section===id?'page':undefined}>
               <span className="nav-left"><Glyph name={icon as keyof typeof icons}/>{label}</span>
             </a>)}
           </div>)}
@@ -671,7 +685,9 @@ function Dispatch({ auth, onSignOut }: { auth: SupabaseClient; onSignOut: () => 
         </section>
       </div>
       </section>}
-      {section==='drivers'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
+      {section==='drivers'&&scope==='verification'&&<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>{}} embedded/>}
+      {section==='staff'&&scope==='admin'&&<Staff request={(path,body)=>call(auth,path,body)}/>}
+      {section==='drivers'&&scope==='admin'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">
             {!data?<Loading label="Loading drivers…"/>:!data.drivers.length?<p>No drivers available.</p>:
@@ -725,6 +741,7 @@ const idleLimit = 30 * 60 * 1000;
 const activityKey = 'yamu-dispatch-activity-' + environment;
 
 function App({ auth }: { auth: SupabaseClient }) {
+  const [scope,setScope]=useState<StaffScope>('admin');
   const [state,setState]=useState<'checking'|'signed-in'|'signed-out'>('checking');
   const [recoveryError,setRecoveryError]=useState('');
   const signOut=useCallback(()=>{
@@ -741,10 +758,10 @@ function App({ auth }: { auth: SupabaseClient }) {
       if(error||!data.session){signOut();return;}
       const assurance=await auth.auth.mfa.getAuthenticatorAssuranceLevel();
       if(assurance.error||assurance.data.currentLevel!=='aal2'){signOut();return;}
-      const user=await call<{role:string}>(auth,'me');
+      const user=await call<{role:string;scope:StaffScope}>(auth,'me');
       if(user.role!=='dispatcher'){signOut();return;}
       if(Date.now()-Number(sessionStorage.getItem(activityKey))>=idleLimit){signOut();return;}
-      setState('signed-in');
+      setScope(user.scope);setState('signed-in');
     }catch(error){
       if(error instanceof DispatchAccessError){signOut();return;}
       setRecoveryError('Could not restore dispatch access. Retry when the connection is available.');
@@ -785,7 +802,7 @@ function App({ auth }: { auth: SupabaseClient }) {
     };
   },[state,signOut]);
   if(state==='checking')return <main className="main"><Brand/><p>{recoveryError||'Restoring dispatch session…'}</p>{recoveryError&&<><button onClick={()=>void recover()}>Retry</button><button onClick={signOut}>Sign out</button></>}</main>;
-  return state==='signed-in'?<Dispatch auth={auth} onSignOut={signOut}/>:<SignIn auth={auth} onReady={()=>{sessionStorage.setItem(activityKey,String(Date.now()));setState('signed-in');}}/>;
+  return state==='signed-in'?<Dispatch auth={auth} onSignOut={signOut} scope={scope}/>:<SignIn auth={auth} onReady={role=>{setScope(role);sessionStorage.setItem(activityKey,String(Date.now()));setState('signed-in');}}/>;
 }
 
 const root = createRoot(document.getElementById('root')!);

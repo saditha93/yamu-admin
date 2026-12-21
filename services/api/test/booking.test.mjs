@@ -40,7 +40,7 @@ async function makeQuote(actor) {
 
 before(async () => {
   await db.connect();
-  await db.query('CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, phone_confirmed_at timestamptz)');
+  await db.query('CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, phone_confirmed_at timestamptz, email text, email_confirmed_at timestamptz)');
 
   execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...process.env, DATABASE_URL: database, MIGRATION_DATABASE_URL: database } });
   const tokenPort = await new Promise(resolve => auth.listen(0, '127.0.0.1', () => resolve(auth.address().port)));
@@ -49,6 +49,7 @@ before(async () => {
   for (const [name, id] of Object.entries(ids)) {
     const role = name.replace(/2$/, '');
     await db.query('INSERT INTO yamu.accounts (id, display_name, role) VALUES ($1,$2,$3)', [id, name, role]);
+    if(role==='dispatcher')await db.query("INSERT INTO yamu.staff_access(account_id,scope) VALUES($1,'admin')",[id]);
     const token = await new SignJWT({ aal: role === 'dispatcher' ? 'aal2' : 'aal1' })
       .setIssuer(issuer).setAudience('authenticated').setSubject(id).setExpirationTime('10m')
       .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
@@ -100,6 +101,34 @@ test('checks health, identity, role and dispatcher MFA', async () => {
   assert.deepEqual(drivers.body.filter(driver => [ids.driver, ids.driver2].includes(driver.id)).map(driver => driver.displayName), ['driver','driver2']);
 });
 
+test('staff invitations are single-use, email-bound, MFA-protected and enforce scope',async()=>{
+  const id=randomUUID();
+  const email='finance@example.test';
+  await db.query('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())',[id,email]);
+  const issuer=`http://127.0.0.1:${auth.address().port}/auth/v1`;
+  const sign=aal=>new SignJWT({aal}).setIssuer(issuer).setAudience('authenticated').setSubject(id).setExpirationTime('10m').setProtectedHeader({alg:'ES256',kid:'test'}).sign(privateKey);
+  const path='/v1/admin/staff';
+  assert.equal((await call('rider',path)).status,403);
+  const created=await call('dispatcher',path,{action:'invite',name:'Finance QA',email,scope:'finance'});
+  assert.equal(created.status,200);
+  const token=created.body.token;
+  tokens.invitee=await sign('aal1');
+  assert.equal((await call('invitee','/v1/staff/redeem',{token})).status,403);
+  tokens.invitee=await sign('aal2');
+  assert.equal((await call('invitee','/v1/staff/redeem',{token})).status,200);
+  assert.equal((await call('invitee','/v1/staff/redeem',{token})).status,403);
+  assert.equal((await call('invitee','/v1/me')).body.scope,'finance');
+  assert.equal((await call('invitee','/v1/admin/finance')).status,200);
+  assert.equal((await call('invitee','/v1/admin/trips')).status,403);
+  assert.equal((await call('invitee',path)).status,403);
+  assert.equal((await call('dispatcher',path,{action:'scope',id,scope:'support'})).status,200);
+  assert.equal((await call('invitee','/v1/admin/finance')).status,403);
+  assert.equal((await call('invitee','/v1/admin/privacy')).status,200);
+  assert.equal((await call('dispatcher',path,{action:'access',id,enabled:false})).status,200);
+  assert.equal((await call('invitee','/v1/me')).status,403);
+  assert.equal((await call('dispatcher',path,{action:'access',id,enabled:true})).status,200);
+  assert.equal((await call('invitee','/v1/me')).status,200);
+});
 test('mobile profiles are private, can edit only their own display name and preserve role',async()=>{
   const path='/v1/account/profile';
   assert.equal((await call(null,path)).status,401);
@@ -139,7 +168,7 @@ test('registration requires recent OTP and a confirmed phone, and preserves an e
   const profile={role:'driver',name:'New Driver'};
   tokens.register=await sign(now);
   assert.equal((await call('register',path,profile)).status,403);
-  await db.query("INSERT INTO auth.users VALUES($1,'+94770000000',now())",[id]);
+  await db.query("INSERT INTO auth.users(id,phone,phone_confirmed_at) VALUES($1,'+94770000000',now())",[id]);
   tokens.register=await sign(now-601);
   assert.equal((await call('register',path,profile)).status,403);
   tokens.register=await sign(now);
