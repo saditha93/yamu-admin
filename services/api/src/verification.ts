@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { AccountGuard, ActorRequest } from './auth.js';
 import { Database } from './database.js';
+import { categoryCode } from './categories.js';
 
 export const today = "(clock_timestamp() AT TIME ZONE 'Asia/Colombo')::date";
 export const eligible = (id: string) => `EXISTS (SELECT 1 FROM yamu.driver_checks dc WHERE dc.driver_id=${id}
@@ -17,6 +18,7 @@ const application = z.strictObject({
   fullName:text, vehicle:text, colour:text,
   plate:z.string().trim().max(18).transform(v=>v.toUpperCase().replace(/[ -]/g,'')).pipe(z.string().regex(/^[A-Z0-9]{4,12}$/)),
   licenceUntil:z.iso.date(), insuranceUntil:z.iso.date(),
+  categoryCode:categoryCode.optional(),
   licence:image,registration:image,insurance:image,
 });
 const decision = z.strictObject({
@@ -57,15 +59,16 @@ export class VerificationController {
     return this.db.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.id]);
       const result=await c.query(`INSERT INTO yamu.driver_checks AS old
-        (driver_id,full_name,plate,vehicle,colour,licence_until,insurance_until,licence,registration,insurance)
-        SELECT $1,$2,$3,$4,$5,$6::date,$7::date,$8,$9,$10
+        (driver_id,full_name,plate,vehicle,colour,licence_until,insurance_until,licence,registration,insurance,category_code)
+        SELECT $1,$2,$3,$4,$5,$6::date,$7::date,$8,$9,$10,coalesce($11,'standard')
         WHERE least($6::date,$7::date)>=${today}
+          AND ($11::text IS NULL OR EXISTS(SELECT 1 FROM yamu.vehicle_categories WHERE code=$11 AND enabled))
         ON CONFLICT(driver_id) DO UPDATE SET full_name=$2,plate=$3,vehicle=$4,colour=$5,
           licence_until=$6,insurance_until=$7,licence=$8,registration=$9,insurance=$10,
-          status='pending',category_code='standard',reason=NULL,revision=gen_random_uuid(),updated_at=clock_timestamp()
+          status='pending',category_code=excluded.category_code,reason=NULL,revision=gen_random_uuid(),updated_at=clock_timestamp()
         WHERE old.status='rejected' OR (old.status IN ('approved','pending') AND least(old.licence_until,old.insurance_until)<${today})
-        RETURNING ${fields}`,[actor.id,a.fullName,a.plate,a.vehicle,a.colour,a.licenceUntil,a.insuranceUntil,...docs]);
-      if(!result.rowCount) throw new ConflictException('Check expiry dates or refresh your application status.');
+        RETURNING ${fields}`,[actor.id,a.fullName,a.plate,a.vehicle,a.colour,a.licenceUntil,a.insuranceUntil,...docs,a.categoryCode??null]);
+      if(!result.rowCount) throw new ConflictException('Check your expiry dates and vehicle category, or refresh your application status.');
       await c.query("INSERT INTO yamu.driver_check_events(driver_id,actor_id,revision,action) VALUES ($1,$1,$2,'submitted')",[actor.id,result.rows[0].revision]);
       return result.rows[0];
     });
@@ -75,9 +78,9 @@ export class VerificationController {
   @Header('Cache-Control','private, no-store')
   async queue(@Req() {actor}:ActorRequest) {
     if(actor.role!=='dispatcher') throw new ForbiddenException();
-    return (await this.db.pool.query(`SELECT ${fields},a.display_name AS "account"
+    return (await this.db.pool.query(`SELECT ${fields},a.display_name AS "account",(SELECT name FROM yamu.vehicle_categories WHERE code=v.category_code) AS "categoryName"
       FROM yamu.driver_checks v JOIN yamu.accounts a ON a.id=v.driver_id
-      ORDER BY (status='pending') DESC,updated_at DESC`)).rows;
+      ORDER BY (v.status='pending') DESC,v.updated_at DESC`)).rows;
   }
 
   @Get('admin/verifications/:revision/:kind')

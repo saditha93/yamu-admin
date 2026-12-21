@@ -845,9 +845,11 @@ test('private driver review gates dispatch, invalidates old decisions and withdr
   assert.equal((await call('rider',mine,form)).status,403);
   assert.equal((await call('driver',mine,{...form,insurance:'/9j/AAAA'})).status,400);
   assert.equal((await call('driver',mine,{...form,licenceUntil:'2001-01-01'})).status,409);
-  const pending = await call('driver',mine,form);
+  assert.equal((await call('driver',mine,{...form,categoryCode:'unknown-class'})).status,409);
+  const pending = await call('driver',mine,{...form,categoryCode:'standard'});
   assert.equal(pending.status,200);
   assert.equal(pending.body.plate,'ABC1234');
+  assert.equal(pending.body.categoryCode,'standard');
   assert.equal((await call('driver',mine,form)).status,409);
   const revision = pending.body.revision;
   const list = (await call('dispatcher',queue)).body;

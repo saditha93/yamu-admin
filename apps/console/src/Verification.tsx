@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 type Application = {
-  driverId: string; revision: string; account: string; fullName: string; vehicle: string;
+  driverId: string; revision: string; account: string; categoryName?: string; fullName: string; vehicle: string;
   plate: string; colour: string; licenceUntil: string; insuranceUntil: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'suspended'; reason: string | null;
 };
@@ -89,6 +89,7 @@ function Review({ row, request, done }: { row: Application; request: Request; do
   return <article>
     <h2>{row.fullName} · {row.plate}</h2>
     <p>Account · {row.account}<br />{row.colour} {row.vehicle}</p>
+    {row.categoryName&&<p>Vehicle class · {row.categoryName}</p>}
     <p>Licence expires {row.licenceUntil} · Insurance expires {row.insuranceUntil}</p>
     {row.reason && <p>Last note · {row.reason}</p>}
     <div className="review-actions">
