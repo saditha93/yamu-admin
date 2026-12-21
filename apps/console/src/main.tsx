@@ -1,3 +1,4 @@
+import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
 import {Promotions} from './Promotions';
@@ -104,6 +105,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
   const [invite,setInvite]=useState('');
   const [inviteMode,setInviteMode]=useState(false);
   const [factor, setFactor] = useState<{ id: string; qr?: string; secret?: string; name?:string }>();
+  const [verifiedFactors,setVerifiedFactors]=useState<{id:string;name?:string}[]>([]);
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,7 +114,9 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
     const { data, error } = await auth.auth.mfa.listFactors();
     if (error) throw new Error('Could not check your authenticator. Please sign in again.');
     if (data.totp.length) {
-      setFactor({ id: data.totp[0].id, name:data.totp[0].friendly_name });
+      const factors=data.totp.map(item=>({id:item.id,name:item.friendly_name}));
+      setVerifiedFactors(factors);
+      setFactor(factors[0]);
       return;
     }
     const name = 'Yamu Dispatch ' + environment;
@@ -195,6 +199,10 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
       <form className="ent-card access-form" onSubmit={submit}>
         {verified ? <h2>Authenticator verified</h2> : factor ? <>
           <h2>{factor.qr ? 'Set up your authenticator' : 'Verify your sign-in'}</h2>
+          {verifiedFactors.length>1&&!factor.qr&&<label>Authenticator<select value={factor.id} disabled={busy} onChange={event=>{
+            const selected=verifiedFactors.find(item=>item.id===event.target.value);
+            if(selected){setFactor(selected);setError('');}
+          }}>{verifiedFactors.map((item,index)=><option key={item.id} value={item.id}>{item.name||'Authenticator '+(index+1)}</option>)}</select></label>}
           {!factor.qr&&<p>Use the current code for {factor.name??('Yamu Dispatch '+environment)}.</p>}
           {factor.qr && <div className="enrollment">
             <p>In Google Authenticator, tap <strong>+</strong>, choose <strong>Scan a QR code</strong> and scan this image.</p>
@@ -224,7 +232,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
         <button className="primary" disabled={busy}><Glyph name={factor?'shield':'lock'}/> {busy ? 'Checking…' : verified ? 'Retry dispatch access' : factor ? 'Verify' : 'Continue'}</button>
         {factor&&!verified&&<p>Lost your authenticator? Contact your administrator for identity verification and a secure reset.</p>}
         {factor && <button className="secondary" type="button" disabled={busy} onClick={async () => {
-          await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerified(false); setError('');
+          await auth.auth.signOut({ scope: 'local' }); setFactor(undefined); setVerifiedFactors([]); setVerified(false); setError('');
         }}>Back to sign-in</button>}
       </form>
       </section>
@@ -396,7 +404,7 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
-const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff'] as const;
+const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff','security'] as const;
 type DispatchPage=typeof dispatchPages[number];
 const dispatchTitles:Record<DispatchPage,string>={
   overview:'Overview',
@@ -409,6 +417,7 @@ const dispatchTitles:Record<DispatchPage,string>={
   policies:'Zones, Surge & Rules',
   safety:'Safety, SOS & Support',
   staff:'Staff access',
+  security:'Account security',
 };
 function dispatchPage():DispatchPage{
   const page=window.location.hash.slice(1);
@@ -474,8 +483,8 @@ function Analytics({trips}:{trips:Trip[]}){
 
 function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut: () => void; scope:StaffScope }) {
   const [data, setData] = useState<{ trips: Trip[]; drivers: Driver[]; checkedAt: Date }>();
-  const pages=scope==='admin'?dispatchPages:scope==='dispatch'?['overview','analytics','rides','scheduled']:scope==='finance'?['finance']:scope==='verification'?['drivers']:['safety'];
-  const allowedPage=()=>pages.includes(dispatchPage())?dispatchPage():pages[0] as DispatchPage;
+  const pages:ReadonlyArray<DispatchPage>=scope==='admin'?dispatchPages:scope==='dispatch'?['overview','analytics','rides','scheduled','security']:scope==='finance'?['finance','security']:scope==='verification'?['drivers','security']:['safety','security'];
+  const allowedPage=()=>pages.includes(dispatchPage())?dispatchPage():pages[0];
   const [section,setSection]=useState(allowedPage);
   useEffect(()=>{
     function navigate(){setSection(allowedPage());window.scrollTo(0,0);}
@@ -572,7 +581,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           {[
             {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
             {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['safety','Safety, SOS & Support','shield']]},
-            {label:'Staff',links:[['staff','Staff access','users']]},
+            {label:'Staff',links:[['staff','Staff access','users'],['security','Account security','lock']]},
             {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Zones, Surge & Rules','settings']]},
           ].map(group=><div className="admin-nav-group" key={group.label}>
             <span className="admin-nav-label">{group.label}</span>
@@ -686,6 +695,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       </div>
       </section>}
       {section==='drivers'&&scope==='verification'&&<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>{}} embedded/>}
+      {section==='security'&&<BackupAuthenticator auth={auth}/>}
       {section==='staff'&&scope==='admin'&&<Staff request={(path,body)=>call(auth,path,body)}/>}
       {section==='drivers'&&scope==='admin'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="driver-views" label="Driver views" tabs={[
