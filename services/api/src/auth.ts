@@ -1,3 +1,4 @@
+import {countRequest} from './request-limit.js';
 import {
   BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Header, HttpCode, Injectable, Post, Req, UseGuards,
   ServiceUnavailableException, UnauthorizedException,
@@ -85,6 +86,7 @@ export class MobileRegistrationController {
   @HttpCode(200)
   async register(@Req() request:ActorRequest,@Body() body:unknown){
     const {subject,methods}=await this.auth.authenticate(request);
+    await countRequest(this.db,subject,'registration');
     const proof=z.array(z.object({method:z.string(),timestamp:z.number()})).safeParse(methods);
     const now=Math.floor(Date.now()/1000);
     if(!proof.success||!proof.data.some(item=>item.method==='otp'&&item.timestamp<=now+30&&item.timestamp>=now-600)){

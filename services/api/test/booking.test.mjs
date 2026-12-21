@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -70,8 +70,8 @@ before(async () => {
     socket.listen(0, '127.0.0.1', () => { const p = socket.address().port; socket.close(() => resolve(p)); });
   });
   url = `http://127.0.0.1:${port}`;
-  api = spawn(process.execPath, ['dist/main.js'], { env: {
-    ...process.env, PORT: String(port), DATABASE_URL: database, SUPABASE_URL: issuer.replace('/auth/v1', ''),
+  api = spawn(process.execPath, ['--import','./test/maps-fixture.mjs','dist/main.js'], { env: {
+    ...process.env, APP_ENV:'staging',GOOGLE_ROUTES_KEY:'fixture',GOOGLE_GEOCODING_KEY:'fixture',PORT: String(port), DATABASE_URL: database, SUPABASE_URL: issuer.replace('/auth/v1', ''),
     PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
   }, stdio: ['ignore', 'inherit', 'inherit'] });
   for (let i = 0; i < 40; i++) {
@@ -79,6 +79,18 @@ before(async () => {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.fail('API failed readiness.');
+});
+
+beforeEach(async()=>{await db.query('DELETE FROM yamu.request_windows');});
+
+test('fare throttling is atomic, account scoped and recovers after the window',async()=>{
+  await db.query("INSERT INTO yamu.request_windows VALUES ($1,'fares',now(),19)",[ids.rider]);
+  const attempt=()=>call('rider','/v1/quotes',{routeId,compare:true});
+  const pair=await Promise.all([attempt(),attempt()]);
+  assert.deepEqual(pair.map(r=>r.status).sort(),[201,429]);
+  assert.equal((await call('rider2','/v1/quotes',{routeId})).status,201);
+  await db.query("UPDATE yamu.request_windows SET started_at=now()-interval '61 seconds'");
+  assert.equal((await attempt()).status,201);
 });
 
 after(async () => {
@@ -187,7 +199,8 @@ test('registration requires recent OTP and a confirmed email or phone, and prese
   assert.equal((await call('register',path,{role:'driver',name:'New Rider'})).status,403);
   await db.query('UPDATE yamu.accounts SET enabled=false WHERE id=$1',[emailId]);
   assert.equal((await call('register',path,{role:'rider',name:'New Rider'})).status,403);
-
+  await db.query("UPDATE yamu.request_windows SET attempts=8 WHERE subject=$1 AND operation='registration'",[emailId]);
+  assert.equal((await call('register',path,profile)).status,429);
 });
 
 test('freezes fare, rejects expired quotes and deduplicates simultaneous booking retries', async () => {
@@ -509,14 +522,14 @@ test('maps usage is dispatcher-only and concurrent quota reservations cannot exc
   const path='/v1/admin/google-maps-usage';
   assert.equal((await call('rider',path)).status,403);
   assert.equal((await call('staffWithoutMfa',path)).status,403);
-  await db.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',249)");
+  await db.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',24)");
   const connections=Array.from({length:4},()=>new pg.Client({connectionString:database}));
   await Promise.all(connections.map(c=>c.connect()));
   try {
-    const results=await Promise.all(connections.map(c=>c.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',1) ON CONFLICT(day,service) DO UPDATE SET requests=yamu.google_maps_usage.requests+1 WHERE yamu.google_maps_usage.requests<250 RETURNING requests")));
+    const results=await Promise.all(connections.map(c=>c.query("INSERT INTO yamu.google_maps_usage(day,service,requests) VALUES ((now() AT TIME ZONE 'America/Los_Angeles')::date,'routes',1) ON CONFLICT(day,service) DO UPDATE SET requests=yamu.google_maps_usage.requests+1 WHERE yamu.google_maps_usage.requests<25 RETURNING requests")));
     assert.equal(results.filter(r=>r.rowCount===1).length,1);
     const usage=(await call('dispatcher',path)).body;
-    assert.equal(usage.today,250);
+    assert.equal(usage.today,25);
     assert.equal(usage.geocoding.today,0);
     assert.equal(usage.monthlyLimit,775);
   } finally { await Promise.all(connections.map(c=>c.end())); }
@@ -538,6 +551,24 @@ test('map pricing checks area, role, distance, frozen rates and selected pickup 
   assert.equal((await quote({...pins,dropoff:pickup})).status,400);
   assert.equal((await quote({...pins,dropoff:{latitude:8,longitude:81}})).status,400);
   assert.equal((await quote({...pins,pickup:{latitude:8,longitude:81}})).status,400);
+  assert.equal((await call('rider','/v1/drivers/me/map-center')).status,403);
+  assert.deepEqual((await call('driver','/v1/drivers/me/map-center')).body,{center:{latitude:7,longitude:81}});
+  const compare={...pins,compare:true};
+  await db.query("INSERT INTO yamu.request_windows VALUES ($1,'maps',now(),30)",[ids.rider]);
+  assert.equal((await call('rider','/v1/map-preview',pins)).status,429);
+  await db.query("DELETE FROM yamu.request_windows WHERE operation='maps'");
+  const exhausted=await quote(compare);
+  assert.equal(exhausted.status,409);
+  assert.equal(exhausted.body.code,'ROAD_LIMIT');
+  await db.query("DELETE FROM yamu.google_maps_usage WHERE service='routes'");
+  const single=await quote(compare);
+  assert.equal(single.body.length,1);
+  await db.query("UPDATE yamu.vehicle_categories SET enabled=true WHERE code='xl'");
+  const batch=await quote(compare);
+  assert.deepEqual(batch.body.map(q=>[q.categoryCode,q.fareMinor,q.durationSeconds]),[['standard',30230,300],['xl',45346,300]]);
+  assert.equal((await call('dispatcher','/v1/admin/google-maps-usage')).body.today,1);
+  await db.query("UPDATE yamu.vehicle_categories SET enabled=false WHERE code='xl'");
+  assert.equal((await call('rider','/v1/trips',{quoteId:batch.body[1].id})).status,409);
   const original = await quote(pins);
   assert.equal(original.status,201);
   assert.equal(original.body.meters,1112);
@@ -571,13 +602,17 @@ test('ordered stops, completed-stop gates and route revision ownership/version c
   assert.deepEqual(trip.mapDetails.stops,[stop]);
   const offer=(await call('dispatcher','/v1/admin/trips/'+trip.id+'/offers',{driverId:ids.driver})).body;
   const assigned=(await call('driver','/v1/offers/'+offer.id+'/accept',{})).body;
+  const estimate=await call('rider',path+'/route-preview',{dropoff:{latitude:7.03,longitude:81},stops:[stop],version:assigned.version});
+  assert.equal(estimate.body.dropoff,'Museum entrance');
+  assert.ok(estimate.body.encodedPolyline);
   const revision=randomUUID();
   const revised={...trip.mapDetails,dropoff:{latitude:7.03,longitude:81},meters:3336,fareMinor:50691};
-  await db.query("INSERT INTO yamu.route_revisions(id,trip_id,actor_id,base_version,details,fare_minor,dropoff) VALUES($1,$2,$3,$4,$5,$6,$7)",[revision,trip.id,ids.rider,assigned.version,revised,50691,'7.03000, 81.00000']);
+  await db.query("INSERT INTO yamu.route_revisions(id,trip_id,actor_id,base_version,details,fare_minor,dropoff) VALUES($1,$2,$3,$4,$5,$6,$7)",[revision,trip.id,ids.rider,assigned.version,revised,50691,estimate.body.dropoff]);
   assert.equal((await call('rider2',path+'/route-confirm',{revision})).status,404);
   const changes=await Promise.all([call('rider',path+'/route-confirm',{revision}),call('rider',path+'/route-confirm',{revision})]);
   assert.deepEqual(changes.map(x=>x.status),[200,200]);
   assert.equal(changes[0].body.version,changes[1].body.version);
+  assert.equal((await call('rider','/v1/places/'+routeId)).body.recent[0].addressLabel,'Museum entrance');
   assert.equal((await call('driver',path)).body.fareMinor,50691);
   await call('driver',path+'/arrive',{});
   const pin=(await call('rider',path)).body.pickupPin;
@@ -755,6 +790,18 @@ test('reservations enforce roles, pickup window, quote ownership, spacing and id
   assert.equal((await call('dispatcher',admin,{action:'dispatch',id})).status,409);
   assert.equal((await db.query('SELECT yamu.dispatch_due() AS n')).rows[0].n,0);
   assert.equal((await call('rider',url+'/'+id+'/cancel',{})).body.length,0);
+});
+
+test('scheduled map rides remember the destination once without changing favourites',async()=>{
+  await db.query('UPDATE yamu.service_routes SET map_enabled=true WHERE id=$1',[routeId]);
+  const q=await call('rider','/v1/map-quotes',{routeId,pickup:{latitude:7,longitude:81},dropoff:{latitude:7.006,longitude:81},dropoffLabel:'Town Hall'});
+  const body={quoteId:q.body.id,pickupAt:new Date(Date.now()+3600000).toISOString()};
+  const result=await call('rider','/v1/schedules',body);
+  assert.equal(result.status,201);
+  assert.equal((await call('rider','/v1/schedules',body)).status,201);
+  const list=(await call('rider','/v1/places/'+routeId)).body;
+  assert.equal(list.recent.filter(item=>item.addressLabel==='Town Hall').length,1);
+  await call('rider','/v1/schedules/'+result.body[0].id+'/cancel',{});
 });
 
 test('paused schedules preserve reservations, concurrent workers offer once at original fare after quote expiry',async()=>{
@@ -1012,18 +1059,26 @@ test('only booked destinations become recent, capped at ten, removable, expiring
   const list=async()=> (await call('rider',path)).body.recent;
   const days=async days=>call('dispatcher','/v1/admin/places',{enabled:true,days});
   await call('rider',path,{action:'clear'});
-  const quote=async latitude=>(await call('rider','/v1/map-quotes',{routeId,pickup:{latitude:7,longitude:81},dropoff:{latitude,longitude:81}})).body.id;
+  const quote=async (latitude,dropoffLabel)=>(await call('rider','/v1/map-quotes',{routeId,dropoffLabel,pickup:{latitude:7,longitude:81},dropoff:{latitude,longitude:81}})).body.id;
   const book=async quoteId=>{
     const result=await call('rider','/v1/trips',{quoteId});
     assert.equal(result.status,200);
     await call('rider','/v1/trips/'+result.body.id+'/cancel',{});
   };
-  const first=await quote(7.01);
+  const first=await quote(7.01,'Central Station');
   assert.deepEqual(await list(),[]);
   await book(first);
   await book(first);
   await book(await quote(7.01));
   assert.equal((await list()).length,1);
+  assert.equal((await list())[0].addressLabel,'Central Station');
+  assert.equal((await list())[0].label,null);
+  await book(await quote(7.01,'Station entrance'));
+  assert.equal((await list())[0].addressLabel,'Station entrance');
+  await db.query("UPDATE yamu.rider_places SET address_label=NULL WHERE rider_id=$1 AND label IS NULL",[ids.rider]);
+  const {readFile}=await import('node:fs/promises');
+  await db.query(await readFile(new URL('../db/037_restore_recent_names.sql',import.meta.url),'utf8'));
+  assert.equal((await list())[0].addressLabel,'Station entrance');
   for(let i=2;i<=11;i++) await book(await quote(7+i/100));
   const items=await list();
   assert.equal(items.length,10);
@@ -1076,6 +1131,8 @@ test('vehicle category pricing is frozen and only category-matched drivers can a
   await db.query("UPDATE yamu.driver_checks SET status='approved',plate='XLTEST02',licence_until=current_date+90,insurance_until=current_date+90 WHERE driver_id=$1",[ids.driver2]);
   await db.query("UPDATE yamu.offers SET expires_at=now()-interval '1 second' WHERE driver_id=$1 AND accepted_at IS NULL",[ids.driver2]);
   assert.equal((await call('dispatcher',path,{action:'assign',driverId:ids.driver2,code:'xl'})).status,200);
+  const options=await call('rider2','/v1/quotes',{routeId:route,compare:true});
+  assert.equal(options.body.find(q=>q.categoryCode==='xl').fareMinor,150000);
   const quoted=await call('rider2','/v1/quotes',{routeId:route,categoryCode:'xl'});assert.equal(quoted.status,201);assert.equal(quoted.body.fareMinor,150000);
   await call('dispatcher',path,{...category,multiplier:200});
   const booked=await call('rider2','/v1/trips',{quoteId:quoted.body.id});assert.equal(booked.status,200);assert.equal(booked.body.categoryCode,'xl');assert.equal(booked.body.fareMinor,150000);

@@ -23,7 +23,7 @@ export async function mapsUsage(db: Database) {
 type Road={meters:number;durationSeconds:number;encodedPolyline?:string};
 const routeCaches=new WeakMap<Database,Map<string,{expires:number;result:Promise<Road>}>>();
 export async function roadDistance(db: Database, pins: Pins) {
-  if(!key())return undefined;
+  if(!key())throw new ServiceUnavailableException('Road fare unavailable. Please try again later.');
   // Reuse a fresh result for preview and category quote, including concurrent taps.
   const id=JSON.stringify([pins.pickup,...(pins.stops??[]),pins.dropoff].map(p=>[p.latitude,p.longitude]));
   let routesCache=routeCaches.get(db);
@@ -57,7 +57,7 @@ async function fetchRoad(db:Database,pins:Pins):Promise<Road>{
     return {meters:route.distanceMeters,durationSeconds:Number(route.duration.slice(0,-1)),
       ...(typeof encodedPolyline==='string'&&encodedPolyline.length<=200000?{encodedPolyline}: {})};
   } catch {
-    throw new ServiceUnavailableException('Road fare unavailable. Try a preset route.');
+    throw new ServiceUnavailableException('Road fare unavailable. Check the stops and try again.');
   }
 }
 
@@ -67,7 +67,11 @@ async function reserve(db:Database,service:'routes'|'geocoding'|'traffic') {
     VALUES ((clock_timestamp() AT TIME ZONE 'America/Los_Angeles')::date,$2,1)
     ON CONFLICT(day,service) DO UPDATE SET requests=yamu.google_maps_usage.requests+1
     WHERE yamu.google_maps_usage.requests<$1 RETURNING requests`,[limitFor(service),service]);
-  if (!reserved.rowCount) throw new ConflictException('Daily map allowance reached. Choose a pin or preset fare.');
+  if (!reserved.rowCount) {
+    if(service==='routes')throw new ConflictException({code:'ROAD_LIMIT',message:'Daily road fare limit reached. Try again later.'});
+    if(service==='geocoding')throw new ConflictException({code:'ADDRESS_LIMIT',message:'Address search limit reached. Select a pin or saved place.'});
+    throw new ConflictException('Daily traffic limit reached.');
+  }
 }
 export async function addressSearch(db:Database,address:string,area?:{latitude:number;longitude:number;radiusKm:number}) {
   const apiKey=key('geocoding');
@@ -83,7 +87,7 @@ export async function addressSearch(db:Database,address:string,area?:{latitude:n
     const data=await response.json();
     if(data.status==='ZERO_RESULTS')return [];
     if(data.status!=='OK')throw Error();
-    return data.results.slice(0,5).map((result:any)=>({label:result.formatted_address as string,
+    return data.results.slice(0,5).map((result:any)=>({label:typeof result.formatted_address==='string'?result.formatted_address.trim().replace(/^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}(?:,\s*|\s+)/i,'').slice(0,200):null,
       latitude:Number(result.geometry.location.lat),longitude:Number(result.geometry.location.lng)})).filter((point:{label:string;latitude:number;longitude:number})=>typeof point.label==='string'&&Number.isFinite(point.latitude)&&Number.isFinite(point.longitude)) as {label:string;latitude:number;longitude:number}[];
   } catch { throw new ServiceUnavailableException('Address search unavailable. Choose a map pin.'); }
 }

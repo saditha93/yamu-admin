@@ -161,7 +161,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
             throw new Error('Your sign-in session expired. Enter your email and password again.');
           }
           if(code==='mfa_verification_failed'||code==='mfa_verification_rejected'){
-            throw new Error('Code rejected. Use the current code for Yamu Dispatch staging, and check automatic date and time on your phone.');
+            throw new Error('Code rejected. Use the current code for Yamu Dispatch '+environment+', and check automatic date and time on your phone.');
           }
           if(code==='mfa_challenge_expired'||code==='otp_expired')throw new Error('Verification expired. Wait for a new code and try again.');
           if(error.status===429||code==='over_request_rate_limit')throw new Error('Too many attempts. Wait a minute before trying again.');
@@ -219,11 +219,11 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
           {inviteMode&&<label>Invitation code<input value={invite} onChange={e=>setInvite(e.target.value)} required minLength={43} maxLength={43}/></label>}
           <p>Use your invited staff account. New staff access is issued by your administrator.</p>
           {inviteMode&&<p>Confirm your work email and set your password with your administrator before redeeming an invitation.</p>}
-          <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
+          <label>Work email<input type="email" name="email" autoComplete="username" placeholder="dispatcher@yamu.taxi" required /></label>
           <div className="password-field">
             <label htmlFor="staff-password">Password</label>
             <div>
-              <input id="staff-password" type={showPassword?'text':'password'} name="password" autoComplete="current-password" required />
+              <input id="staff-password" type={showPassword?'text':'password'} name="password" autoComplete="current-password" placeholder="Enter your password" required />
               <button className="secondary password-visibility" type="button" aria-controls="staff-password"
                 aria-label={showPassword?'Hide password':'Show password'} title={showPassword?'Hide password':'Show password'}
                 onClick={()=>setShowPassword(visible=>!visible)}>

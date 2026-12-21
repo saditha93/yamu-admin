@@ -1,3 +1,4 @@
+import {countRequest} from './request-limit.js';
 import {discount} from './promotions.js';
 import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
@@ -147,6 +148,14 @@ export class Booking {
     throw error;
   }
 
+  async driverCenter(actor:Actor){
+    this.requireRole(actor,'driver');
+    const result=await this.db.pool.query(`SELECT pickup_lat AS latitude,pickup_lon AS longitude
+      FROM yamu.service_routes WHERE enabled AND map_enabled AND pickup_lat IS NOT NULL
+      AND pickup_lon IS NOT NULL ORDER BY pickup,id LIMIT 1`);
+    return {center:result.rows[0]??null};
+  }
+
   async routes(actor: Actor) {
     this.requireRole(actor, 'rider');
     return (await this.db.pool.query(
@@ -173,6 +182,7 @@ export class Booking {
 
   async searchAddress(actor:Actor,address:string,routeId?:string) {
     this.requireRole(actor,'rider');
+    await countRequest(this.db,actor.id,'maps');
     if(!routeId)return addressSearch(this.db,address);
     const area=(await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0];
     if(!area)throw new ConflictException('This service area is unavailable.');
@@ -187,6 +197,7 @@ export class Booking {
 
   async lookupPin(actor:Actor,routeId:string,point:Point){
     this.requireRole(actor,'rider');
+    await countRequest(this.db,actor.id,'maps');
     const area=(await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0];
     if(!area||distance(area,point)>area.radiusKm*1000)throw new ConflictException('Choose a pin inside the service area.');
     return reverseGeocode(this.db,point);
@@ -194,6 +205,7 @@ export class Booking {
 
   async mapPreview(actor:Actor,input:Pins&{routeId:string}){
     this.requireRole(actor,'rider');
+    await countRequest(this.db,actor.id,'maps');
     const area=(await this.db.pool.query(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,
       base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
       WHERE id=$1 AND enabled AND map_enabled`,[input.routeId])).rows[0];
@@ -204,15 +216,17 @@ export class Booking {
     return road;
   }
 
-  async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string;categoryCode?:string }) {
+  async mapQuote(actor: Actor, input: Pins & { routeId: string; pickupLabel?:string; dropoffLabel?:string;categoryCode?:string;compare?:boolean }) {
+    const code=input.compare ? null : input.categoryCode??'standard';
     this.requireRole(actor, 'rider');
+    await countRequest(this.db,actor.id,'fares');
     const initial = (await this.db.pool.query(
       `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
           km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
           WHERE id=$1 AND enabled AND map_enabled`,[input.routeId])).rows[0];
     if (!initial) throw new ConflictException('Map bookings are unavailable for this area.');
     price(initial,input,initial);
-    if(!(await this.db.pool.query('SELECT 1 FROM yamu.vehicle_categories WHERE code=$1 AND enabled',[input.categoryCode??'standard'])).rowCount)throw new ConflictException('Select an available vehicle category.');
+    if(!(await this.db.pool.query('SELECT 1 FROM yamu.vehicle_categories WHERE ($1::text IS NULL OR code=$1) AND enabled',[code])).rowCount)throw new ConflictException('Select an available vehicle category.');
     const road = await roadDistance(this.db,input);
     return this.db.transaction(async client => {
       const routes = await client.query(
@@ -221,32 +235,37 @@ export class Booking {
           WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
       const area = routes.rows[0];
       if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
-      const category=(await client.query('SELECT code,name,multiplier FROM yamu.vehicle_categories WHERE code=$1 AND enabled FOR SHARE',[input.categoryCode??'standard'])).rows[0];
-      if(!category)throw new ConflictException('Select an available vehicle category.');
-      const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100,kmLkr:area.kmLkr*category.multiplier/100};
-      const baseline=price(area,input,tariff);
-      const breakdown = road ? {...baseline,...road,distanceSource:'road',
-        fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)} :
-        {...baseline,distanceSource:'straight-line'};
-      const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
-      const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
-      const result = await client.query(
-        `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details,category_code,category_name)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,pickup,dropoff,category_code AS "categoryCode",category_name AS "categoryName",${scheduleWindow},expires_at AS "expiresAt"`,
-        [actor.id,input.routeId,input.pickupLabel??label(input.pickup),input.dropoffLabel??label(input.dropoff),breakdown.fareMinor,details,category.code,category.name]);
-      return { ...result.rows[0], stops:input.stops??[], ...breakdown, currency:'LKR' };
+      const categories=(await client.query('SELECT code,name,multiplier FROM yamu.vehicle_categories WHERE ($1::text IS NULL OR code=$1) AND enabled ORDER BY multiplier,code FOR SHARE',[code])).rows;
+      if(!categories.length)throw new ConflictException('Select an available vehicle category.');
+      const quotes=[];
+      for(const category of categories){
+        const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100,kmLkr:area.kmLkr*category.multiplier/100};
+        const baseline=price(area,input,tariff);
+        const breakdown = {...baseline,...road,distanceSource:'road',
+          fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)};
+        const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
+        const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
+        const result = await client.query(
+          `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,map_details,category_code,category_name)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,pickup,dropoff,category_code AS "categoryCode",category_name AS "categoryName",${scheduleWindow},expires_at AS "expiresAt"`,
+          [actor.id,input.routeId,input.pickupLabel??label(input.pickup),input.dropoffLabel??label(input.dropoff),breakdown.fareMinor,details,category.code,category.name]);
+        quotes.push({ ...result.rows[0], stops:input.stops??[], ...breakdown, currency:'LKR' });
+      }
+      return input.compare ? quotes : quotes[0];
     });
   }
 
-  async quote(actor: Actor, routeId: string, categoryCode="standard") {
+  async quote(actor: Actor, routeId: string, categoryCode:string|null="standard") {
     this.requireRole(actor, 'rider');
+    await countRequest(this.db,actor.id,'fares');
     const result = await this.db.pool.query(
       `INSERT INTO yamu.quotes (rider_id,route_id,pickup,dropoff,fare_minor,category_code,category_name)
-       SELECT $1,r.id,r.pickup,r.dropoff,round(r.fare_minor*c.multiplier/100.0)::int,c.code,c.name FROM yamu.service_routes r CROSS JOIN yamu.vehicle_categories c WHERE r.id=$2 AND r.enabled AND c.code=$3 AND c.enabled
+       SELECT $1,r.id,r.pickup,r.dropoff,round(r.fare_minor*c.multiplier/100.0)::int,c.code,c.name FROM yamu.service_routes r CROSS JOIN yamu.vehicle_categories c WHERE r.id=$2 AND r.enabled AND ($3::text IS NULL OR c.code=$3) AND c.enabled
        RETURNING id,pickup,dropoff,category_code AS "categoryCode",category_name AS "categoryName",${scheduleWindow},fare_minor AS "fareMinor",expires_at AS "expiresAt"`, [actor.id, routeId,categoryCode],
     );
     if (!result.rows[0]) throw new NotFoundException('This route is unavailable.');
-    return { ...result.rows[0], currency: 'LKR' };
+    const quotes=result.rows.map(row=>({...row,currency:'LKR'}));
+    return categoryCode===null ? quotes : quotes[0];
   }
 
   // Materialize timeouts during ordinary polling and before rebooking, even after a disconnect.
@@ -270,7 +289,7 @@ export class Booking {
       return await this.db.transaction(async client => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,25))',[actor.id]);
         const quote = await client.query(
-          'SELECT id,route_id,map_details,promotion_code,discount_minor FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
+          'SELECT id,route_id,dropoff,map_details,promotion_code,discount_minor FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
         );
         if (!quote.rows[0]) throw new NotFoundException('Quote not found.');
         if ((await client.query('SELECT 1 FROM yamu.scheduled_rides WHERE quote_id=$1',[quoteId])).rowCount)
@@ -291,6 +310,7 @@ export class Booking {
         const inserted = await client.query<{ id: string }>(
           `INSERT INTO yamu.trips (quote_id,rider_id,guest_name,rider_slot)
            SELECT q.id,q.rider_id,$2,$3 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
+           JOIN yamu.vehicle_categories vc ON vc.code=q.category_code AND vc.enabled
            WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null,slot],
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
@@ -298,7 +318,7 @@ export class Booking {
         if(promo)await client.query('INSERT INTO yamu.promotion_redemptions(trip_id,code,rider_id,discount_minor) VALUES($1,$2,$3,$4)',[id,promo,actor.id,quote.rows[0].discount_minor]);
         await this.recordEvent(client, id, 1, actor.id, 'requested');
         const source = quote.rows[0];
-        if (source.map_details) await remember(client,actor.id,source.route_id,source.map_details.dropoff);
+        if (source.map_details) await remember(client,actor.id,source.route_id,source.map_details.dropoff,source.dropoff);
         await this.autoOffer(client, id);
         return this.snapshot(await this.get(id, client), actor);
       });
@@ -311,6 +331,7 @@ export class Booking {
     const result=await this.db.pool.query<Trip>(tripSelect+' WHERE t.id=$1 AND t.rider_id=$2',[id,actor.id]);
     const trip=result.rows[0];
     if(!trip || actor.role!=='rider')throw new NotFoundException('Ride not found.');
+    await countRequest(this.db,actor.id,'maps');
     if(trip.discount_minor)throw new ConflictException('Route changes are unavailable on discounted rides.');
     if(!trip.map_details || !['assigned','arrived','in_progress'].includes(trip.status) || trip.version!==input.version)
       throw new ConflictException('Refresh the active map ride before changing the route.');
@@ -325,13 +346,15 @@ export class Booking {
     const pins={pickup:details.pickup,dropoff:input.dropoff,stops:input.stops};
     price(area,pins,{...area,baseLkr:details.baseMinor/100,kmLkr:details.perKmMinor/100});
     const road=await roadDistance(this.db,pins);
-    if(!road)throw new ConflictException('Road fare unavailable. Keep your current route.');
+    const sameDestination=input.dropoff.latitude===details.dropoff.latitude&&input.dropoff.longitude===details.dropoff.longitude;
+    const name=sameDestination?trip.dropoff:(await reverseGeocode(this.db,input.dropoff).catch(()=>null))?.label;
+    const dropoff=name||input.dropoff.latitude.toFixed(5)+', '+input.dropoff.longitude.toFixed(5);
     const fareMinor=details.baseMinor+Math.round(road.meters*details.perKmMinor/1000);
     const revised={...details,...pins,...road,distanceSource:'road',fareMinor};
     const saved=await this.db.pool.query(`INSERT INTO yamu.route_revisions(trip_id,actor_id,base_version,details,fare_minor,dropoff)
       VALUES($1,$2,$3,$4,$5,$6) RETURNING id,expires_at AS "expiresAt"`,
-      [id,actor.id,trip.version,revised,fareMinor,input.dropoff.latitude.toFixed(5)+', '+input.dropoff.longitude.toFixed(5)]);
-    return {...saved.rows[0],fareMinor:fareMinor+trip.waiting_minor,previousFareMinor:trip.fare_minor,meters:road.meters,durationSeconds:road.durationSeconds};
+      [id,actor.id,trip.version,revised,fareMinor,dropoff]);
+    return {...saved.rows[0],dropoff,encodedPolyline:road.encodedPolyline,fareMinor:fareMinor+trip.waiting_minor,previousFareMinor:trip.fare_minor,meters:road.meters,durationSeconds:road.durationSeconds};
   }
 
   async confirmRoute(actor:Actor,id:string,revision:string) {
@@ -348,6 +371,9 @@ export class Booking {
         RETURNING id`,[revision,id,actor.id,trip.version]);
       if(!saved.rowCount)throw new ConflictException('Route estimate expired or ride changed. Request another estimate.');
       await client.query('UPDATE yamu.trips SET route_revision_id=$2,version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id,revision]);
+      const revised=(await client.query(`SELECT q.route_id,v.details,v.dropoff FROM yamu.trips t JOIN yamu.quotes q ON q.id=t.quote_id
+        JOIN yamu.route_revisions v ON v.id=t.route_revision_id WHERE t.id=$1`,[id])).rows[0];
+      await remember(client,actor.id,revised.route_id,revised.details.dropoff,revised.dropoff);
       await this.recordEvent(client,id,trip.version+1,actor.id,trip.status);
       await client.query('DELETE FROM yamu.trip_eta WHERE trip_id=$1',[id]);
       return this.snapshot(await this.get(id,client),actor);

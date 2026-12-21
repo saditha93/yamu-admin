@@ -16,7 +16,7 @@ export function Safety({request}:{request:Request}){
     try{await api.current('admin/safety',{id,action,...(action==='resolve'?{resolution:drafts[id]}:{})});}catch(e){setError(e instanceof Error?e.message:'Could not update SOS.');}finally{pending.current=false;setBusy(false);void refresh();}
   }
   const active=items?.filter(item=>!item.resolvedAt)??[];
-  return <section className="surface matching" style={{border:active.length?'2px solid #ab3627':undefined}}><h2>Safety &amp; SOS</h2><p role="status">{items?active.length+' active SOS incidents':'Checking safety queue…'}</p>
+  return <section className={'surface matching'+(active.length?' sos-active-alert':'')}><h2>Safety &amp; SOS</h2><p role="status">{items?active.length+' active SOS incidents':'Checking safety queue…'}</p>
     <p>Monitor reported incidents, verify the situation and coordinate assistance.</p>
     {error&&<p role="alert" className="error">{error}</p>}
     <button className="secondary" onClick={()=>void refresh()}>Refresh incidents</button> <button className="secondary" onClick={()=>setHistory(value=>!value)}>{history?'Hide resolved':'Show resolved'}</button>

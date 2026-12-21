@@ -19,7 +19,7 @@ test('Google Routes is disabled without a staging key; failed requests consume a
   try {
     process.env.APP_ENV='production';
     process.env.GOOGLE_ROUTES_KEY='unit-test';
-    assert.equal(await roadDistance(db,pins),undefined);
+    await assert.rejects(roadDistance(db,pins),/Road fare unavailable/);
     process.env.APP_ENV='staging';
     globalThis.fetch=async(url,options)=>{
       calls++;
@@ -58,4 +58,26 @@ test('address suggestions bias nearby area and reserve the existing geocoding qu
     assert.deepEqual(await addressSearch(db,'Station',{latitude:7,longitude:81,radiusKm:15}),[{label:'Station, Sri Lanka',latitude:7,longitude:81}]);
     await assert.rejects(()=>addressSearch(db,'Station',{latitude:7,longitude:81,radiusKm:15}));assert.equal(calls,1);
   }finally{globalThis.fetch=original;for(const [key,value] of [['APP_ENV',env],['GOOGLE_GEOCODING_KEY',old]]){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+});
+
+test('timeout and no road do not cache a failed fare or replace the road with a line',async()=>{
+  const env=process.env.APP_ENV,key=process.env.GOOGLE_ROUTES_KEY,original=globalThis.fetch;
+  let reserved=0;
+  const db={pool:{query:async()=>{reserved++;return {rowCount:1};}}};
+  const pins={pickup:{latitude:7,longitude:81},dropoff:{latitude:7.01,longitude:81}};
+  try{
+    process.env.APP_ENV='local';process.env.GOOGLE_ROUTES_KEY='fixture';
+    globalThis.fetch=async()=>{throw new DOMException('timeout','TimeoutError');};
+    await assert.rejects(roadDistance(db,pins),/Road fare unavailable/);
+    globalThis.fetch=async()=>Response.json({routes:[]});
+    await assert.rejects(roadDistance(db,pins),/Road fare unavailable/);
+    globalThis.fetch=async()=>Response.json({routes:[{distanceMeters:2400,duration:'400s',polyline:{encodedPolyline:'abcd'}}]});
+    assert.equal((await roadDistance(db,pins)).meters,2400);
+    assert.equal(reserved,3);
+  }finally{
+    globalThis.fetch=original;
+    for(const [name,value] of [['APP_ENV',env],['GOOGLE_ROUTES_KEY',key]]){
+      if(value===undefined)delete process.env[name];else process.env[name]=value;
+    }
+  }
 });

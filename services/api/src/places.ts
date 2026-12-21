@@ -23,14 +23,17 @@ async function settings(c:PoolClient,rider:string) {
 }
 
 // Called only on first booking, never on a quote, GPS update or request replay.
-export async function remember(c:PoolClient,rider:string,route:string,point:Point) {
+export async function remember(c:PoolClient,rider:string,route:string,point:Point,address?:string) {
+  const name=address?.trim();
+  const readable=name && !/^(?:[-+]?\d+(?:\.\d+)?,\s*[-+]?\d+(?:\.\d+)?|Recent destination|Current location|Selected on map)$/i.test(name) ? name : null;
   const {enabled,days} = await settings(c,rider);
   if (!enabled || !days) return;
-  await c.query(`INSERT INTO yamu.rider_places(rider_id,route_id,latitude,longitude,expires_at)
-    VALUES ($1,$2,$3,$4,now()+make_interval(days=>$5))
+  await c.query(`INSERT INTO yamu.rider_places(rider_id,route_id,latitude,longitude,expires_at,address_label)
+    VALUES ($1,$2,$3,$4,now()+make_interval(days=>$5),$6)
     ON CONFLICT (rider_id,route_id,latitude,longitude) WHERE label IS NULL
-    DO UPDATE SET used_at=excluded.used_at,expires_at=excluded.expires_at`,
-    [rider,route,+point.latitude.toFixed(5),+point.longitude.toFixed(5),days]);
+    DO UPDATE SET used_at=excluded.used_at,expires_at=excluded.expires_at,
+      address_label=coalesce(excluded.address_label,CASE WHEN rider_places.expires_at>now() THEN rider_places.address_label END)`,
+    [rider,route,+point.latitude.toFixed(5),+point.longitude.toFixed(5),days,readable]);
   await c.query(`DELETE FROM yamu.rider_places WHERE id IN (
     SELECT id FROM yamu.rider_places WHERE rider_id=$1 AND route_id=$2 AND label IS NULL
     ORDER BY used_at DESC,id DESC OFFSET 10)`,[rider,route]);
@@ -85,7 +88,7 @@ export class PlacesController {
             if (!result.rowCount) throw new NotFoundException('Saved place not found.');
           }
         }
-        const {rows}=await c.query(`SELECT id,label,latitude,longitude FROM yamu.rider_places
+        const {rows}=await c.query(`SELECT id,label,used_at AS "usedAt",address_label AS "addressLabel",latitude,longitude FROM yamu.rider_places
           WHERE rider_id=$1 AND route_id=$2 AND (label IS NOT NULL OR expires_at>clock_timestamp())
           ORDER BY CASE lower(label) WHEN 'home' THEN 1 WHEN 'work' THEN 2 ELSE 3 END,used_at DESC,id DESC`,keys);
         return {...config,saved:rows.filter(p=>p.label),recent:rows.filter(p=>!p.label)};

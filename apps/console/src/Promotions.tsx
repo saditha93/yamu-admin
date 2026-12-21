@@ -51,9 +51,9 @@ export function Promotions({request}:{request:<T>(path:string,body?:object)=>Pro
    <button className="primary" disabled={busy||!choices}>{p?'Save campaign':'Create campaign'}</button>
   </form>;
  }
- return <details className="surface matching"><summary>Promotions &amp; referrals</summary>
+ return <details open className="surface matching"><summary>Promotions &amp; referrals</summary>
  {choicesError&&<p className="error" role="alert">Could not load vehicle categories or routes. Refresh the page before editing campaigns.</p>}
- {error&&<p className="error" role="alert">{error}</p>}<button disabled={busy} onClick={()=>void load()}>Refresh campaigns</button>
+ {error&&<p className="error" role="alert">{error}</p>}<button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh campaigns</button>
  <h3>Campaigns</h3>{data?.campaigns.map(form)}<h3>New campaign</h3>{form()}
  {data&&<><h3>Referral rewards</h3><form className="receipt" key={JSON.stringify(data.referralPolicy)} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void load({action:'referral',enabled:f.has('enabled'),rewardMinor:Math.round(Number(f.get('reward'))*100),budgetMinor:Math.round(Number(f.get('budget'))*100)});}}>
  <label><input type="checkbox" name="enabled" defaultChecked={data.referralPolicy.enabled}/> Enable referrals</label>

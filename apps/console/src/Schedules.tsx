@@ -10,7 +10,7 @@ const labels:Record<string,string> = {scheduled:'Reserved',requested:'Finding a 
   arrived:'At pickup',in_progress:'On trip',completed:'Completed',failed:'Failed',cancelled:'Cancelled'};
 
 export function Schedules({request}:{request:Request}) {
-  const [open,setOpen]=useState(false);
+  const [open,setOpen]=useState(true);
   const [data,setData]=useState<Dashboard>();
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
@@ -40,10 +40,10 @@ export function Schedules({request}:{request:Request}) {
     return ()=>clearInterval(interval);
   },[open]);
 
-  return <details className="surface matching schedules" onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details open className="surface matching schedules" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Scheduled rides &amp; advance booking</summary>
     <div><strong>Pickup times · Sri Lanka</strong>
-      <button disabled={busy} onClick={()=>void refresh()}>Refresh</button></div>
+      <button className="secondary" disabled={busy} onClick={()=>void refresh()}>Refresh</button></div>
     <p>Matching starts 5 minutes before pickup. A reservation has no driver until an offer is accepted.</p>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
@@ -56,7 +56,7 @@ export function Schedules({request}:{request:Request}) {
         {ride.reason && <p>{ride.reason}</p>}
         {ride.status==='scheduled' && <footer>
           <button className="primary" disabled={!ride.due || busy} onClick={()=>void refresh({action:'dispatch',id:ride.id})}>Dispatch now</button>
-          {cancelling!==ride.id && <button disabled={busy} onClick={()=>setCancelling(ride.id)}>Cancel reservation</button>}
+          {cancelling!==ride.id && <button className="secondary" disabled={busy} onClick={()=>setCancelling(ride.id)}>Cancel reservation</button>}
         </footer>}
         {ride.status==='scheduled' && cancelling===ride.id && <form onSubmit={e=>{
           e.preventDefault();
@@ -67,8 +67,8 @@ export function Schedules({request}:{request:Request}) {
             <input name="reason" required minLength={3} maxLength={120} autoFocus/>
           </label>
           <footer>
-            <button type="button" disabled={busy} onClick={()=>setCancelling(undefined)}>Keep ride</button>
-            <button type="submit" disabled={busy}>Confirm cancellation</button>
+            <button className="secondary" type="button" disabled={busy} onClick={()=>setCancelling(undefined)}>Keep ride</button>
+            <button className="primary" type="submit" disabled={busy}>Confirm cancellation</button>
           </footer>
         </form>}
       </article>)}

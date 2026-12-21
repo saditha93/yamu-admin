@@ -50,6 +50,10 @@ class BookingController {
   @Get('me')
   me(@Req() { actor }: ActorRequest) { return actor; }
 
+  @Get('drivers/me/map-center')
+  @Header('Cache-Control','private, no-store')
+  driverCenter(@Req() {actor}:ActorRequest){return this.booking.driverCenter(actor);}
+
   @Get('routes')
   routes(@Req() { actor }: ActorRequest) { return this.booking.routes(actor); }
 
@@ -80,7 +84,7 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const point = z.strictObject({ latitude:z.number().min(-90).max(90), longitude:z.number().min(-180).max(180) });
-    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), categoryCode:categoryCode.optional(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional(), pickupLabel:z.string().trim().min(1).max(200).optional(), dropoffLabel:z.string().trim().min(1).max(200).optional() }),body));
+    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), compare:z.literal(true).optional(), categoryCode:categoryCode.optional(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional(), pickupLabel:z.string().trim().min(1).max(200).optional(), dropoffLabel:z.string().trim().min(1).max(200).optional() }),body));
   }
 
   @Get('admin/google-maps-usage')
@@ -102,7 +106,8 @@ class BookingController {
 
   @Post('quotes')
   quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
-    const input=validate(z.strictObject({routeId:z.uuid(),categoryCode:categoryCode.optional()}),body);return this.booking.quote(actor,input.routeId,input.categoryCode);
+    const input=validate(z.strictObject({routeId:z.uuid(),compare:z.literal(true).optional(),categoryCode:categoryCode.optional()}),body);
+    return this.booking.quote(actor,input.routeId,input.compare?null:input.categoryCode);
   }
 
   @Post('trips')

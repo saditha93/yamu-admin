@@ -1,3 +1,4 @@
+import {remember} from './places.js';
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header,
   HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
@@ -43,7 +44,7 @@ export class ScheduleController {
     const {quoteId,pickupAt}=parsed.data;
     await this.db.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,12))',[actor.id]);
-      const quote=await c.query('SELECT id FROM yamu.quotes WHERE id=$1 AND rider_id=$2 AND promotion_code IS NULL FOR UPDATE',[quoteId,actor.id]);
+      const quote=await c.query('SELECT id,route_id,map_details,dropoff FROM yamu.quotes WHERE id=$1 AND rider_id=$2 AND promotion_code IS NULL FOR UPDATE',[quoteId,actor.id]);
       if (!quote.rowCount) throw new ConflictException('Request a new fare.');
       const prior=await c.query('SELECT pickup_at=$2 AS same FROM yamu.scheduled_rides WHERE quote_id=$1',[quoteId,pickupAt]);
       if (prior.rows[0]?.same) return;
@@ -54,11 +55,14 @@ export class ScheduleController {
       if (occupied.rows[0].busy) throw new ConflictException('Keep reservations an hour apart, with up to five upcoming rides.');
       const result=await c.query(`INSERT INTO yamu.scheduled_rides(quote_id,rider_id,pickup_at)
         SELECT q.id,q.rider_id,$2::timestamptz FROM yamu.quotes q JOIN yamu.service_routes r ON r.id=q.route_id
+        JOIN yamu.vehicle_categories vc ON vc.code=q.category_code AND vc.enabled
         WHERE q.id=$1 AND q.expires_at>clock_timestamp() AND r.enabled AND r.auto_offer AND r.schedule_enabled
         AND (q.map_details IS NULL OR r.map_enabled) AND $2::timestamptz BETWEEN
           clock_timestamp()+make_interval(mins=>r.lead_minutes) AND clock_timestamp()+r.horizon_days*interval '24 hours'
         FOR SHARE OF r`,[quoteId,pickupAt]);
       if (!result.rowCount) throw new ConflictException('Time or fare unavailable. Check the booking window and request a new fare.');
+      const source=quote.rows[0];
+      if(source.map_details) await remember(c,actor.id,source.route_id,source.map_details.dropoff,source.dropoff);
     });
     return this.read(req);
   }
