@@ -1,9 +1,10 @@
 import { list, issueSignedToken, presignUrl } from '@vercel/blob';
 export const roles = ['rider','driver'];
+export const maximumApkBytes = 135000000;
 export const mime = 'application/vnd.android.package-archive';
 export function parse(blob) {
   const m = /^(rider|driver)\/([1-9]\d{0,8})-([a-f0-9]{64})\/Yamu-\1-staging\.apk$/.exec(blob.pathname);
-  if (!m || blob.size < 1000000 || blob.size > 125000000) return [];
+  if (!m || blob.size < 1000000 || blob.size > maximumApkBytes) return [];
   return [{role:m[1], version:Number(m[2]), sha256:m[3], size:blob.size, pathname:blob.pathname}];
 }
 export async function versions(role) {

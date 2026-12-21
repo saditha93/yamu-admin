@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import {del} from '@vercel/blob';
-import { roles, versions, reply, sign } from '../lib/releases.js';
+import { roles, versions, reply, sign, maximumApkBytes } from '../lib/releases.js';
 const issuer='https://token.actions.githubusercontent.com';
 const keys=createRemoteJWKSet(new URL(issuer+'/.well-known/jwks'));
 export default {async fetch(req){
@@ -19,7 +19,7 @@ export default {async fetch(req){
   try{
     const version=Number(claims.run_number)+1;
     const {sha256,size,complete}=await req.json();
-    if(!Number.isSafeInteger(version)||version<2||!Number.isInteger(size)||size<1000000||size>125000000||
+    if(!Number.isSafeInteger(version)||version<2||!Number.isInteger(size)||size<1000000||size>maximumApkBytes||
        typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)) return reply({},400);
     const pathname=role+'/'+version+'-'+sha256+'/Yamu-'+role+'-staging.apk';
     const builds=await versions(role);
