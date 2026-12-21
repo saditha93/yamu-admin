@@ -75,6 +75,12 @@ async function call<T>(auth: SupabaseClient, path: string, body?: object, signal
 
 function AuthenticatorCode(){
   const [value,setValue]=useState('');
+  const remaining=()=>30-Math.floor(Date.now()/1000)%30;
+  const [seconds,setSeconds]=useState(remaining);
+  useEffect(()=>{
+    const timer=window.setInterval(()=>setSeconds(remaining()),500);
+    return()=>window.clearInterval(timer);
+  },[]);
   return <label className="auth-code">
     Six-digit authenticator code
     <span className="auth-code-control">
@@ -83,6 +89,9 @@ function AuthenticatorCode(){
       <span className="auth-code-cells" aria-hidden="true">
         {Array.from({length:6},(_,index)=><span key={index} data-current={index===value.length}>{value[index]??'•'}</span>)}
       </span>
+    </span>
+    <span className="auth-code-time" aria-hidden="true">
+      <progress max={30} value={seconds}/><span>{seconds}s</span>
     </span>
   </label>;
 }
@@ -192,6 +201,7 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: () => void }
           <AuthenticatorCode key={factor.id}/>
         </> : <>
           <h2>Sign in to Yamu Admin</h2>
+          <p>Use your invited staff account. New staff access is issued by your administrator.</p>
           <label>Work email<input type="email" name="email" autoComplete="username" required /></label>
           <div className="password-field">
             <label htmlFor="staff-password">Password</label>
