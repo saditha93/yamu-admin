@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException, ConflictException, Controller, ForbiddenException, Get,
-  Header, Headers, HttpCode, NotFoundException, Param, Post, Req, UseGuards,
+  Header, Headers, HttpCode, NotFoundException, Param, Post, Query, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { AccountGuard, ActorRequest } from './auth.js';
@@ -11,8 +11,78 @@ function stripeBase() {
   return (process.env.STRIPE_API_BASE ?? 'https://api.stripe.com').replace(/\/$/, '');
 }
 
-export function stripeCardEnabled() {
+function paypalBase() {
+  if (process.env.PAYPAL_API_BASE?.trim()) return process.env.PAYPAL_API_BASE.trim().replace(/\/$/, '');
+  return process.env.PAYPAL_ENV === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
+}
+
+export function paypalConfigured() {
+  return Boolean(process.env.PAYPAL_CLIENT_ID?.trim() && process.env.PAYPAL_CLIENT_SECRET?.trim());
+}
+
+export function stripeConfigured() {
   return Boolean(process.env.STRIPE_SECRET_KEY?.trim());
+}
+
+export function activeCardProvider(): 'paypal' | 'stripe' | null {
+  if (paypalConfigured()) return 'paypal';
+  if (stripeConfigured()) return 'stripe';
+  return null;
+}
+
+export function stripeCardEnabled() {
+  return activeCardProvider() !== null;
+}
+
+function lkrPerUsdRate() {
+  const parsed = Number(process.env.PAYPAL_LKR_PER_USD ?? 300);
+  return Number.isFinite(parsed) && parsed > 50 ? parsed : 300;
+}
+
+function lkrMinorToUsd(amountMinor: number) {
+  const lkr = amountMinor / 100;
+  const usd = Math.max(1, lkr / lkrPerUsdRate());
+  return usd.toFixed(2);
+}
+
+async function paypalAccessToken(): Promise<string> {
+  const clientId = process.env.PAYPAL_CLIENT_ID?.trim();
+  const secret = process.env.PAYPAL_CLIENT_SECRET?.trim();
+  if (!clientId || !secret) throw new ConflictException('PayPal is not configured yet.');
+  const auth = Buffer.from(`${clientId}:${secret}`).toString('base64');
+  const response = await fetch(paypalBase() + '/v1/oauth2/token', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Basic ' + auth,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+    signal: AbortSignal.timeout(10000),
+  });
+  const payload = await response.json().catch(() => ({})) as { access_token?: string; error_description?: string };
+  if (!response.ok || !payload.access_token) {
+    throw new ConflictException(payload.error_description ?? 'PayPal authentication failed.');
+  }
+  return payload.access_token;
+}
+
+async function paypalPost<T>(path: string, body: unknown, requestId?: string): Promise<T> {
+  const token = await paypalAccessToken();
+  const response = await fetch(paypalBase() + path, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      ...(requestId ? { 'PayPal-Request-Id': requestId } : {}),
+    },
+    body: body === undefined ? '{}' : JSON.stringify(body),
+    signal: AbortSignal.timeout(12000),
+  });
+  const payload = await response.json().catch(() => ({})) as T & { message?: string };
+  if (!response.ok) {
+    throw new ConflictException(payload.message ?? 'PayPal payment request failed.');
+  }
+  return payload;
 }
 
 async function stripePost<T>(path: string, params: Record<string, string>, idempotencyKey?: string): Promise<T> {
@@ -63,10 +133,13 @@ export class PaymentsController {
   @Get('payments/config')
   @Header('Cache-Control', 'no-store')
   config() {
+    const provider = activeCardProvider() ?? 'paypal';
     return {
-      provider: 'stripe',
+      provider,
       currency: 'LKR',
-      cardEnabled: stripeCardEnabled(),
+      settlementCurrency: provider === 'paypal' ? 'USD' : 'LKR',
+      lkrPerUsd: lkrPerUsdRate(),
+      cardEnabled: activeCardProvider() !== null,
     };
   }
 
@@ -83,7 +156,8 @@ export class PaymentsController {
     }
     const payment = (await this.db.pool.query(
       `SELECT trip_id AS "tripId", provider, session_id AS "sessionId", payment_intent_id AS "paymentIntentId",
-              amount_minor AS "amountMinor", currency, status, checkout_url AS "checkoutUrl",
+              amount_minor AS "amountMinor", currency, settled_currency AS "settledCurrency",
+              settled_amount::float8 AS "settledAmount", status, checkout_url AS "checkoutUrl",
               paid_at AS "paidAt", refunded_at AS "refundedAt", refund_id AS "refundId"
        FROM yamu.trip_payments WHERE trip_id = $1`, [id.data],
     )).rows[0];
@@ -95,7 +169,8 @@ export class PaymentsController {
   @Header('Cache-Control', 'no-store')
   async createCheckout(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
     if (actor.role !== 'rider') throw new ForbiddenException('Only riders can pay for a ride.');
-    if (!stripeCardEnabled()) throw new ConflictException('Stripe card payments are not configured yet.');
+    const provider = activeCardProvider();
+    if (!provider) throw new ConflictException('Online card / PayPal payments are not configured yet.');
     const id = z.uuid().safeParse(rawId);
     if (!id.success) throw new BadRequestException('Invalid ride id.');
 
@@ -120,19 +195,79 @@ export class PaymentsController {
     const amountMinor = Math.max(100, (trip.fare_minor - trip.discount_minor) + trip.waiting_minor + (trip.tip_minor ?? 0));
 
     const existing = (await this.db.pool.query<{
-      session_id: string; checkout_url: string; status: string; amount_minor: number; currency: string;
+      provider: string; session_id: string; checkout_url: string; status: string; amount_minor: number; currency: string;
+      settled_currency: string | null; settled_amount: string | null;
     }>(
-      `SELECT session_id, checkout_url, status, amount_minor, currency
+      `SELECT provider, session_id, checkout_url, status, amount_minor, currency, settled_currency, settled_amount
        FROM yamu.trip_payments WHERE trip_id = $1`, [trip.id],
     )).rows[0];
     if (existing?.status === 'paid') {
-      return { sessionId: existing.session_id, checkoutUrl: existing.checkout_url, status: 'paid', amountMinor: existing.amount_minor, currency: existing.currency };
+      return {
+        provider: existing.provider, sessionId: existing.session_id, checkoutUrl: existing.checkout_url,
+        status: 'paid', amountMinor: existing.amount_minor, currency: existing.currency,
+        settledCurrency: existing.settled_currency, settledAmount: existing.settled_amount ? Number(existing.settled_amount) : undefined,
+      };
     }
-    if (existing?.status === 'pending' && existing.amount_minor === amountMinor && existing.checkout_url) {
-      return { sessionId: existing.session_id, checkoutUrl: existing.checkout_url, status: 'pending', amountMinor: existing.amount_minor, currency: existing.currency };
+    if (existing?.status === 'pending' && existing.provider === provider && existing.amount_minor === amountMinor && existing.checkout_url) {
+      return {
+        provider: existing.provider, sessionId: existing.session_id, checkoutUrl: existing.checkout_url,
+        status: 'pending', amountMinor: existing.amount_minor, currency: existing.currency,
+        settledCurrency: existing.settled_currency, settledAmount: existing.settled_amount ? Number(existing.settled_amount) : undefined,
+      };
     }
 
-    const returnBase = (process.env.STRIPE_RETURN_URL ?? 'https://downloads.yamu.taxi').replace(/\/$/, '');
+    const returnBase = (process.env.PAYMENT_RETURN_URL ?? process.env.STRIPE_RETURN_URL ?? 'https://downloads.yamu.taxi').replace(/\/$/, '');
+
+    if (provider === 'paypal') {
+      const apiPublic = (process.env.PUBLIC_API_URL ?? 'https://api-staging.yamu.taxi').replace(/\/$/, '');
+      const usdValue = lkrMinorToUsd(amountMinor);
+      const order = await paypalPost<{
+        id: string; status: string; links?: { rel: string; href: string }[];
+      }>(
+        '/v2/checkout/orders',
+        {
+          intent: 'CAPTURE',
+          purchase_units: [{
+            reference_id: trip.id,
+            custom_id: trip.id,
+            description: `Yamu Ride · ${trip.pickup.slice(0, 32)} to ${trip.dropoff.slice(0, 32)}`,
+            amount: { currency_code: 'USD', value: usdValue },
+          }],
+          application_context: {
+            brand_name: 'Yamu Taxi',
+            landing_page: 'LOGIN',
+            user_action: 'PAY_NOW',
+            return_url: `${apiPublic}/v1/payments/paypal/return?tripId=${trip.id}`,
+            cancel_url: `${returnBase}/?payment=cancelled&tripId=${trip.id}`,
+          },
+        },
+        `yamu-pp-${trip.id}-${amountMinor}-${trip.version}`,
+      );
+      const approveUrl = order.links?.find(l => l.rel === 'approve' || l.rel === 'payer-action')?.href;
+      if (!approveUrl) throw new ConflictException('PayPal did not return a checkout link.');
+
+      await this.db.pool.query(
+        `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, updated_at)
+         VALUES ($1, $2, 'paypal', $3, $4, 'LKR', 'USD', $5, 'pending', $6, clock_timestamp())
+         ON CONFLICT (trip_id) DO UPDATE
+           SET provider = 'paypal',
+               session_id = EXCLUDED.session_id,
+               amount_minor = EXCLUDED.amount_minor,
+               settled_currency = 'USD',
+               settled_amount = EXCLUDED.settled_amount,
+               status = 'pending',
+               checkout_url = EXCLUDED.checkout_url,
+               updated_at = clock_timestamp()
+         WHERE yamu.trip_payments.status <> 'paid'`,
+        [trip.id, actor.id, order.id, amountMinor, usdValue, approveUrl],
+      );
+
+      return {
+        provider: 'paypal', sessionId: order.id, checkoutUrl: approveUrl,
+        status: 'pending', amountMinor, currency: 'LKR', settledCurrency: 'USD', settledAmount: Number(usdValue),
+      };
+    }
+
     const session = await stripePost<{ id: string; url: string; payment_intent?: string }>(
       '/v1/checkout/sessions',
       {
@@ -151,20 +286,23 @@ export class PaymentsController {
     );
 
     await this.db.pool.query(
-      `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, payment_intent_id, amount_minor, currency, status, checkout_url, updated_at)
-       VALUES ($1, $2, 'stripe', $3, $4, $5, 'LKR', 'pending', $6, clock_timestamp())
+      `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, payment_intent_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, updated_at)
+       VALUES ($1, $2, 'stripe', $3, $4, $5, 'LKR', 'LKR', $6, 'pending', $7, clock_timestamp())
        ON CONFLICT (trip_id) DO UPDATE
-         SET session_id = EXCLUDED.session_id,
+         SET provider = 'stripe',
+             session_id = EXCLUDED.session_id,
              payment_intent_id = COALESCE(EXCLUDED.payment_intent_id, yamu.trip_payments.payment_intent_id),
              amount_minor = EXCLUDED.amount_minor,
+             settled_currency = 'LKR',
+             settled_amount = EXCLUDED.settled_amount,
              status = 'pending',
              checkout_url = EXCLUDED.checkout_url,
              updated_at = clock_timestamp()
        WHERE yamu.trip_payments.status <> 'paid'`,
-      [trip.id, actor.id, session.id, session.payment_intent ?? null, amountMinor, session.url],
+      [trip.id, actor.id, session.id, session.payment_intent ?? null, amountMinor, (amountMinor / 100).toFixed(2), session.url],
     );
 
-    return { sessionId: session.id, checkoutUrl: session.url, status: 'pending', amountMinor, currency: 'LKR' };
+    return { provider: 'stripe', sessionId: session.id, checkoutUrl: session.url, status: 'pending', amountMinor, currency: 'LKR' };
   }
 
   @Post('admin/payments/trips/:id/refund')
@@ -172,43 +310,110 @@ export class PaymentsController {
   @Header('Cache-Control', 'no-store')
   async refund(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
     if (actor.role !== 'dispatcher') throw new ForbiddenException('Dispatcher access required.');
-    if (!stripeCardEnabled()) throw new ConflictException('Stripe card payments are not configured yet.');
     const id = z.uuid().safeParse(rawId);
     if (!id.success) throw new BadRequestException('Invalid ride id.');
 
     const payment = (await this.db.pool.query<{
-      trip_id: string; rider_id: string; payment_intent_id: string | null; status: string; amount_minor: number; refund_id: string | null;
+      trip_id: string; rider_id: string; provider: string; payment_intent_id: string | null; status: string; amount_minor: number; refund_id: string | null;
     }>(
-      'SELECT trip_id, rider_id, payment_intent_id, status, amount_minor, refund_id FROM yamu.trip_payments WHERE trip_id = $1',
+      'SELECT trip_id, rider_id, provider, payment_intent_id, status, amount_minor, refund_id FROM yamu.trip_payments WHERE trip_id = $1',
       [id.data],
     )).rows[0];
-    if (!payment) throw new NotFoundException('No card payment found for this ride.');
+    if (!payment) throw new NotFoundException('No online payment found for this ride.');
     if (payment.status === 'refunded') return { status: 'refunded', refundId: payment.refund_id };
     if (payment.status !== 'paid' || !payment.payment_intent_id) {
-      throw new ConflictException('Only settled card payments can be refunded.');
+      throw new ConflictException('Only settled online payments can be refunded.');
     }
 
-    const refunded = await stripePost<{ id: string; status: string }>(
-      '/v1/refunds',
-      { payment_intent: payment.payment_intent_id },
-      `yamu-refund-${payment.trip_id}`,
-    );
+    let refundId: string;
+    let actionName: string;
+    if (payment.provider === 'paypal') {
+      const refunded = await paypalPost<{ id: string; status: string }>(
+        `/v2/payments/captures/${encodeURIComponent(payment.payment_intent_id)}/refund`,
+        {},
+        `yamu-pp-refund-${payment.trip_id}`,
+      );
+      refundId = refunded.id;
+      actionName = 'paypal_refund';
+    } else {
+      const refunded = await stripePost<{ id: string; status: string }>(
+        '/v1/refunds',
+        { payment_intent: payment.payment_intent_id },
+        `yamu-refund-${payment.trip_id}`,
+      );
+      refundId = refunded.id;
+      actionName = 'stripe_refund';
+    }
 
     await this.db.transaction(async client => {
       await client.query(
         `UPDATE yamu.trip_payments
          SET status = 'refunded', refund_id = $2, refunded_at = clock_timestamp(), updated_at = clock_timestamp()
          WHERE trip_id = $1`,
-        [payment.trip_id, refunded.id],
+        [payment.trip_id, refundId],
       );
       await client.query(
         `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail)
-         VALUES ($1, $2, 'stripe_refund', $3)`,
-        [actor.id, payment.rider_id, `Refunded LKR ${(payment.amount_minor / 100).toFixed(2)} for trip ${payment.trip_id.slice(0, 8)} (${refunded.id})`],
+         VALUES ($1, $2, $3, $4)`,
+        [actor.id, payment.rider_id, actionName, `Refunded LKR ${(payment.amount_minor / 100).toFixed(2)} for trip ${payment.trip_id.slice(0, 8)} (${refundId})`],
       );
     });
 
-    return { status: 'refunded', refundId: refunded.id };
+    return { status: 'refunded', refundId };
+  }
+}
+
+@Controller('v1/payments/paypal')
+export class PayPalCallbackController {
+  constructor(private readonly db: Database) {}
+
+  @Get('return')
+  async captureOnReturn(
+    @Query('token') token: string | undefined,
+    @Query('tripId') tripId: string | undefined,
+    @Res() res: { redirect: (status: number, url: string) => void },
+  ) {
+    const returnBase = (process.env.PAYMENT_RETURN_URL ?? 'https://downloads.yamu.taxi').replace(/\/$/, '');
+    const safeTrip = z.uuid().safeParse(tripId).success ? tripId : '';
+    if (!token || !/^[A-Z0-9_-]{8,64}$/i.test(token)) {
+      res.redirect(302, `${returnBase}/?payment=error&tripId=${safeTrip}`);
+      return;
+    }
+    const existing = (await this.db.pool.query<{ trip_id: string; status: string }>(
+      'SELECT trip_id, status FROM yamu.trip_payments WHERE session_id = $1', [token],
+    )).rows[0];
+    if (!existing) {
+      res.redirect(302, `${returnBase}/?payment=error&tripId=${safeTrip}`);
+      return;
+    }
+    if (existing.status === 'paid') {
+      res.redirect(302, `${returnBase}/?payment=success&tripId=${existing.trip_id}`);
+      return;
+    }
+    try {
+      const captured = await paypalPost<{
+        id: string;
+        status: string;
+        purchase_units?: { payments?: { captures?: { id: string; status: string }[] } }[];
+      }>(`/v2/checkout/orders/${encodeURIComponent(token)}/capture`, {}, `yamu-pp-cap-${token}`);
+      const capture = captured.purchase_units?.[0]?.payments?.captures?.[0];
+      if (captured.status === 'COMPLETED' || capture?.status === 'COMPLETED') {
+        await this.db.pool.query(
+          `UPDATE yamu.trip_payments
+           SET status = 'paid',
+               payment_intent_id = COALESCE($2, payment_intent_id),
+               paid_at = COALESCE(paid_at, clock_timestamp()),
+               updated_at = clock_timestamp()
+           WHERE session_id = $1`,
+          [token, capture?.id ?? captured.id],
+        );
+        res.redirect(302, `${returnBase}/?payment=success&tripId=${existing.trip_id}`);
+        return;
+      }
+      res.redirect(302, `${returnBase}/?payment=pending&tripId=${existing.trip_id}`);
+    } catch {
+      res.redirect(302, `${returnBase}/?payment=error&tripId=${existing.trip_id}`);
+    }
   }
 }
 
@@ -218,7 +423,7 @@ export class StripeWebhookController {
 
   @Post('stripe')
   @HttpCode(200)
-  async handle(
+  async handleStripe(
     @Req() req: { rawBody?: Buffer; body?: unknown },
     @Headers('stripe-signature') signature: string | undefined,
   ) {
@@ -261,6 +466,67 @@ export class StripeWebhookController {
              updated_at = clock_timestamp()
          WHERE payment_intent_id = $1`,
         [obj.payment_intent, obj.refunds?.data?.[0]?.id ?? null],
+      );
+    }
+
+    return { received: true };
+  }
+
+  @Post('paypal')
+  @HttpCode(200)
+  async handlePayPal(
+    @Req() req: { body?: unknown },
+    @Headers() headers: Record<string, string | undefined>,
+  ) {
+    const webhookId = process.env.PAYPAL_WEBHOOK_ID?.trim();
+    if (!webhookId) throw new ConflictException('PayPal webhook ID is not configured.');
+
+    const verified = await paypalPost<{ verification_status?: string }>(
+      '/v1/notifications/verify-webhook-signature',
+      {
+        auth_algo: headers['paypal-auth-algo'] ?? '',
+        cert_url: headers['paypal-cert-url'] ?? '',
+        transmission_id: headers['paypal-transmission-id'] ?? '',
+        transmission_sig: headers['paypal-transmission-sig'] ?? '',
+        transmission_time: headers['paypal-transmission-time'] ?? '',
+        webhook_id: webhookId,
+        webhook_event: req.body,
+      },
+    );
+    if (verified.verification_status !== 'SUCCESS') {
+      throw new BadRequestException('Invalid PayPal webhook signature.');
+    }
+
+    const event = req.body as {
+      event_type?: string;
+      resource?: { id?: string; custom_id?: string; supplementary_data?: { related_ids?: { order_id?: string; capture_id?: string } } };
+    };
+    const resource = event?.resource;
+    if (!event?.event_type || !resource) return { received: true };
+
+    if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
+      const orderId = resource.supplementary_data?.related_ids?.order_id ?? null;
+      const tripId = z.uuid().safeParse(resource.custom_id).success ? resource.custom_id : null;
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'paid',
+             payment_intent_id = COALESCE($1, payment_intent_id),
+             paid_at = COALESCE(paid_at, clock_timestamp()),
+             updated_at = clock_timestamp()
+         WHERE ($2::text IS NOT NULL AND session_id = $2)
+            OR ($3::uuid IS NOT NULL AND trip_id = $3)`,
+        [resource.id ?? null, orderId, tripId],
+      );
+    } else if (event.event_type === 'PAYMENT.CAPTURE.REFUNDED') {
+      const captureId = resource.supplementary_data?.related_ids?.capture_id ?? resource.id ?? null;
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'refunded',
+             refund_id = COALESCE($2, refund_id),
+             refunded_at = COALESCE(refunded_at, clock_timestamp()),
+             updated_at = clock_timestamp()
+         WHERE payment_intent_id = $1`,
+        [captureId, resource.id ?? null],
       );
     }
 

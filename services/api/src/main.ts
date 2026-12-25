@@ -1,5 +1,5 @@
 import { StaffController } from './staff.js';
-import { PaymentsController, StripeWebhookController } from './payments.js';
+import { PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
 import { PrivacyController } from './privacy.js';
 import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
@@ -308,7 +308,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, PaymentsController, StripeWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [StaffController, PaymentsController, PayPalCallbackController, StripeWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

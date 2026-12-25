@@ -774,11 +774,11 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
               setSending(true); setFeedback(undefined);
               try {
                 await call(auth,`admin/payments/trips/${selected.id}/refund`,{});
-                setFeedback({tripId:selected.id,message:'Stripe card payment refunded.'});
+                setFeedback({tripId:selected.id,message:'Online payment refunded.'});
                 setRefresh(value=>value+1);
-              } catch (e) { setFeedback({tripId:selected.id,message:e instanceof Error?e.message:'Could not refund card payment.'}); }
+              } catch (e) { setFeedback({tripId:selected.id,message:e instanceof Error?e.message:'Could not refund online payment.'}); }
               finally { setSending(false); }
-            }}>Refund Stripe card payment</button>}
+            }}>Refund online payment</button>}
             {!!selected.discountMinor&&<p>Original {currency.format((selected.originalFareMinor??selected.fareMinor)/100)} · Discount {currency.format(selected.discountMinor/100)}</p>}
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
