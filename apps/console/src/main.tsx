@@ -24,7 +24,7 @@ import './heritage.css';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; tipMinor?: number; paymentMethod?: 'cash' | 'lankaqr' | 'card' | 'wallet'; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = FleetDriver;
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -459,10 +459,11 @@ function Loading({label}:{label:string}){
 }
 
 function exportTrips(trips:Trip[]){
-  const rows=[['Pickup','Destination','Status','Vehicle category','Cash fare (LKR)','Updated at'],
+  const rows=[['Pickup','Destination','Status','Vehicle category','Payment method','Fare (LKR)','Driver tip (LKR)','Updated at'],
     ...trips.map(trip=>[
       locationLabel(trip.pickup,'Pickup pin'),locationLabel(trip.dropoff,'Destination pin'),
-      statuses[trip.status],trip.categoryName??'Standard taxi',(trip.fareMinor/100).toFixed(2),
+      statuses[trip.status],trip.categoryName??'Standard taxi',(trip.paymentMethod??'cash').toUpperCase(),
+      (trip.fareMinor/100).toFixed(2),((trip.tipMinor??0)/100).toFixed(2),
       receiptTime.format(new Date(trip.updatedAt)),
     ])];
   const csv=rows.map(row=>row.map(value=>'"'+(/^[\s]*[=+@-]/.test(value)?"'"+value:value).replaceAll('"','""')+'"').join(',')).join('\r\n');
@@ -745,7 +746,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
                 <span className="ride-route-cell"><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <small>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</small>}</span>
                 <span className="ride-cat-cell">{trip.categoryName??'Standard'}</span>
                 <span className="ride-time-cell">{time.format(new Date(trip.updatedAt))}</span>
-                <span className="ride-fare-cell">{currency.format(trip.fareMinor / 100)}</span>
+                <span className="ride-fare-cell">{currency.format(trip.fareMinor / 100)}{!!trip.tipMinor&&<small style={{display:'block',fontSize:'0.75rem',color:'var(--teal)'}}>+{currency.format(trip.tipMinor / 100)} tip</small>}</span>
                 <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
               </button>
             </li>)}</ul>
@@ -768,7 +769,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           </div>
           {selected && <div className="details">
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
-            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>Cash fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}</dd></div></dl>
+            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>{(selected.paymentMethod??'cash').toUpperCase()} fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}{!!selected.tipMinor&&` (+ ${currency.format(selected.tipMinor / 100)} tip)`}</dd></div></dl>
             {!!selected.discountMinor&&<p>Original {currency.format((selected.originalFareMinor??selected.fareMinor)/100)} · Discount {currency.format(selected.discountMinor/100)}</p>}
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}
