@@ -165,17 +165,24 @@ export class Booking {
     )).rows;
   }
 
-  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean }) {
+  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean; surgePercent?:number }) {
     this.requireRole(actor, 'dispatcher');
     if (settings) {
+      const surge = settings.surgePercent ?? 100;
       const result = await this.db.pool.query(
-        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5,route_changes_enabled=coalesce($6,route_changes_enabled)
+        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5,route_changes_enabled=coalesce($6,route_changes_enabled),surge_percent=$7
          WHERE id=$1 AND enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL`,
-        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm,settings.routeChangesEnabled??null]);
+        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm,settings.routeChangesEnabled??null,surge]);
       if (!result.rowCount) throw new ConflictException('Configure the service area center first.');
+      if (settings.surgePercent !== undefined) {
+        await this.db.pool.query(
+          `INSERT INTO yamu.staff_access_events(actor_id, target_id, action, detail) VALUES($1, $1, 'zone_surge_updated', $2)`,
+          [actor.id, `Route ${settings.routeId.slice(0,8)} surge set to ${(surge / 100).toFixed(2)}x (${surge}%)`],
+        );
+      }
     }
     return (await this.db.pool.query(
-      `SELECT id,pickup,dropoff,map_enabled AS enabled,route_changes_enabled AS "routeChangesEnabled",base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm"
+      `SELECT id,pickup,dropoff,map_enabled AS enabled,route_changes_enabled AS "routeChangesEnabled",base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm",surge_percent AS "surgePercent"
        FROM yamu.service_routes WHERE enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL
        ORDER BY pickup,dropoff LIMIT 100`)).rows;
   }
@@ -231,15 +238,16 @@ export class Booking {
     return this.db.transaction(async client => {
       const routes = await client.query(
         `SELECT pickup_lat AS latitude,pickup_lon AS longitude,base_lkr AS "baseLkr",
-          km_lkr AS "kmLkr",radius_km AS "radiusKm" FROM yamu.service_routes
+          km_lkr AS "kmLkr",radius_km AS "radiusKm",surge_percent AS "surgePercent" FROM yamu.service_routes
           WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
       const area = routes.rows[0];
       if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
       const categories=(await client.query('SELECT code,name,multiplier FROM yamu.vehicle_categories WHERE ($1::text IS NULL OR code=$1) AND enabled ORDER BY multiplier,code FOR SHARE',[code])).rows;
       if(!categories.length)throw new ConflictException('Select an available vehicle category.');
+      const surge=(area.surgePercent??100)/100;
       const quotes=[];
       for(const category of categories){
-        const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100,kmLkr:area.kmLkr*category.multiplier/100};
+        const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100*surge,kmLkr:area.kmLkr*category.multiplier/100*surge};
         const baseline=price(area,input,tariff);
         const breakdown = {...baseline,...road,distanceSource:'road',
           fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)};

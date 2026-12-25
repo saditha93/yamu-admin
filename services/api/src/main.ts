@@ -100,7 +100,7 @@ class BookingController {
   saveMapSettings(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     return this.booking.mapSettings(actor, validate(z.strictObject({
       routeId:z.uuid(), enabled:z.boolean(), routeChangesEnabled:z.boolean().optional(), baseLkr:z.int().min(0).max(10000),
-      kmLkr:z.int().min(1).max(10000), radiusKm:z.int().min(1).max(100),
+      kmLkr:z.int().min(1).max(10000), radiusKm:z.int().min(1).max(100), surgePercent:z.int().min(100).max(200).optional(),
     }),body));
   }
 

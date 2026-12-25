@@ -336,20 +336,24 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     {message && <p role="status">{message}</p>}
     {!rates && <button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh settings</button>}
     {rates?.length === 0 && <p>Configure pickup coordinates to add a service area.</p>}
-    {rates?.map(rate=><form className="map-rate" key={JSON.stringify(rate)} onSubmit={event=>{
+    {rates?.map(rate=>{const surge=(rate as MapRate & {surgePercent?:number}).surgePercent??100;return <form className="map-rate" key={JSON.stringify(rate)} onSubmit={event=>{
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       void load({ routeId:rate.id, enabled:fields.has('enabled'),routeChangesEnabled:fields.has('routeChangesEnabled'), baseLkr:Number(fields.get('base')),
-        kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')) });
+        kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')), surgePercent:Number(fields.get('surge')||100) });
     }}>
-      <strong>{rate.pickup} → {rate.dropoff}</strong>
+      <div className="category-card-head"><strong>{rate.pickup} → {rate.dropoff}</strong><span className={surge>100?'category-pill active':'category-pill'}>{(surge/100).toFixed(2)}x {surge>100?'Peak':'Normal'}</span></div>
       <label><input type="checkbox" name="enabled" defaultChecked={rate.enabled} /> Allow map bookings</label>
       <label><input type="checkbox" name="routeChangesEnabled" defaultChecked={rate.routeChangesEnabled??true}/> Allow active route changes</label>
       <label>Radius (km)<input type="number" required min="1" max="100" name="radius" defaultValue={rate.radiusKm}/></label>
       <label>Base (LKR)<input type="number" required min="0" max="10000" name="base" defaultValue={rate.baseLkr}/></label>
       <label>Per km (LKR)<input type="number" required min="1" max="10000" name="km" defaultValue={rate.kmLkr}/></label>
-      <button disabled={busy} className="primary">Save map fares</button>
-    </form>)}
+      <label>Surge % (100–200)<input type="number" required min="100" max="200" step="5" name="surge" defaultValue={surge}/></label>
+      <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
+        <button disabled={busy} className="primary">Save map fares</button>
+        {surge>100&&<button type="button" disabled={busy} className="secondary" onClick={()=>void load({routeId:rate.id,enabled:rate.enabled,routeChangesEnabled:rate.routeChangesEnabled??true,baseLkr:rate.baseLkr,kmLkr:rate.kmLkr,radiusKm:rate.radiusKm,surgePercent:100})}>Reset to 1.00x</button>}
+      </div>
+    </form>;})}
   </details>;
 }
 
@@ -562,6 +566,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
     if(scope!=='admin'&&scope!=='dispatch')return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let connected = false;
     async function poll() {
       if (document.visibilityState === 'visible') {
         try {
@@ -574,17 +579,21 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           if (!controller.signal.aborted) setConnectionError(failure instanceof Error ? failure.message : 'Dispatch is unavailable.');
         }
       }
-      if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+      if (!controller.signal.aborted) timer = setTimeout(poll, connected ? 15000 : 5000);
     }
     function refreshOnReturn() {
       if (document.visibilityState === 'visible') setRefresh(value => value + 1);
     }
+    const channel = auth.channel('yamu:sync:dispatch')
+      .on('broadcast', { event: 'sync' }, () => { clearTimeout(timer); void poll(); })
+      .subscribe(status => { connected = status === 'SUBSCRIBED'; });
     document.addEventListener('visibilitychange', refreshOnReturn);
     void poll();
     return () => {
       document.removeEventListener('visibilitychange', refreshOnReturn);
       controller.abort();
       clearTimeout(timer);
+      void auth.removeChannel(channel);
     };
   }, [auth, refresh,scope]);
 
@@ -629,6 +638,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
     setFeedback(undefined);
     try {
       const sent = await call<{ expiresAt: string }>(auth, 'admin/trips/' + selected.id + '/offers', { driverId });
+      void auth.channel('yamu:sync:dispatch').send({ type: 'broadcast', event: 'sync', payload: { ts: Date.now() } }).catch(() => {});
       setFeedback({ tripId: selected.id, expiresAt: Date.parse(sent.expiresAt),
         message: 'Offer sent. It expires at ' + time.format(new Date(sent.expiresAt)) + '.' });
       setRefresh(value => value + 1);
