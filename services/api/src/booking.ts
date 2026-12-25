@@ -1093,7 +1093,7 @@ export class Booking {
     this.requireRole(actor, 'driver');
     return (await this.db.pool.query(
       `SELECT sr.pickup_at AS "pickupAt",o.id, o.trip_id AS "tripId", o.expires_at AS "expiresAt",clock_timestamp() AS "serverTime",
-              q.pickup,q.dropoff,q.category_code AS "categoryCode",q.category_name AS "categoryName",q.map_details AS "mapDetails",(q.fare_minor-q.discount_minor) AS "fareMinor",q.fare_minor AS "originalFareMinor",q.discount_minor AS "discountMinor", 'LKR' AS currency
+              q.pickup,q.dropoff,q.category_code AS "categoryCode",q.category_name AS "categoryName",q.map_details AS "mapDetails",(q.fare_minor-q.discount_minor) AS "fareMinor",q.fare_minor AS "originalFareMinor",q.discount_minor AS "discountMinor", t.payment_method AS "paymentMethod", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
        LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
        WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=o.driver_id AND dc.category_code=q.category_code)
