@@ -37,7 +37,18 @@ const receiptTime = new Intl.DateTimeFormat('en-LK', {
 const time = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', hour: 'numeric', minute: '2-digit' });
 
 function locationLabel(value:string,fallback:string){
-  return !value.trim()||/^(unknown|undefined|null)( address)?$/i.test(value.trim())||/^[-+]?\d+(\.\d+)?,\s*[-+]?\d+(\.\d+)?$/.test(value.trim())?fallback:value;
+  const trimmed=value.trim();
+  if(!trimmed||/^(unknown|undefined|null)( address)?$/i.test(trimmed)||/^[-+]?\d+(\.\d+)?,\s*[-+]?\d+(\.\d+)?$/.test(trimmed))return fallback;
+  const cleaned=trimmed.replace(/^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}(?:,\s*|\s+)/i,'').trim();
+  return cleaned||trimmed;
+}
+function Sparkline({values,stroke}:{values:number[];stroke:string}){
+  if(values.length<2)return null;
+  const max=Math.max(...values,1);
+  const pts=values.map((v,i)=>`${((i/(values.length-1))*100).toFixed(1)},${(26-(v/max)*22).toFixed(1)}`).join(' ');
+  return <svg className="kpi-sparkline" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+    <polyline fill="none" stroke={stroke} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" points={pts}/>
+  </svg>;
 }
 
 function Glyph({name}:{name:keyof typeof icons}){
@@ -661,15 +672,21 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       {section==='overview'&&<section aria-labelledby="dispatch-page-title">
       {connectionError && <p className="error" role="alert">{connectionError} {data && 'Showing the last update.'}</p>}
       <dl className="kpi-grid overview-metrics">
-        {[
-          {label:'Active live rides',value:active,icon:'route',tone:'sky'},
-          {label:'Online fleet',value:data?.drivers.filter(driver=>driver.online&&driver.available).length??0,icon:'car',tone:'emerald'},
-          {label:'Waiting for driver',value:waiting,icon:'clock',tone:'amber'},
-          {label:'Cash fares in recent rides',value:currency.format(trips.filter(trip=>trip.status==='completed'&&trip.cashRecordedAt).reduce((sum,trip)=>sum+trip.fareMinor,0)/100),icon:'cash',tone:'coral'},
-        ].map(metric=><div className={'surface kpi-card kpi-'+metric.tone} key={metric.label}>
-          <dt className="kpi-top">{metric.label}<span className={'kpi-icon '+metric.tone}><Glyph name={metric.icon as keyof typeof icons}/></span></dt>
-          <dd className="kpi-value">{data?metric.value:'—'}</dd>
-        </div>)}
+        {(() => {
+          const days=Array.from({length:7},(_,i)=>{const d=new Date(Date.now()-(6-i)*864e5);return d.toISOString().slice(0,10);});
+          const ridesByDay=days.map(day=>trips.filter(t=>t.updatedAt.slice(0,10)===day).length);
+          const faresByDay=days.map(day=>trips.filter(t=>t.status==='completed'&&t.cashRecordedAt&&t.updatedAt.slice(0,10)===day).reduce((s,t)=>s+t.fareMinor,0));
+          return [
+            {label:'Active live rides',value:active,icon:'route',tone:'sky',spark:ridesByDay,stroke:'var(--vivid-sky)'},
+            {label:'Online fleet',value:data?.drivers.filter(driver=>driver.online&&driver.available).length??0,icon:'car',tone:'emerald'},
+            {label:'Waiting for driver',value:waiting,icon:'clock',tone:'amber'},
+            {label:'Cash fares in recent rides',value:currency.format(trips.filter(trip=>trip.status==='completed'&&trip.cashRecordedAt).reduce((sum,trip)=>sum+trip.fareMinor,0)/100),icon:'cash',tone:'coral',spark:faresByDay,stroke:'var(--vivid-coral)'},
+          ].map(metric=><div className={'surface kpi-card kpi-'+metric.tone} key={metric.label}>
+            <dt className="kpi-top">{metric.label}<span className={'kpi-icon '+metric.tone}><Glyph name={metric.icon as keyof typeof icons}/></span></dt>
+            <dd className="kpi-value">{data?metric.value:'—'}</dd>
+            {data&&metric.spark&&<Sparkline values={metric.spark} stroke={metric.stroke!}/>}
+          </div>);
+        })()}
       </dl>
         {data&&<RideTrends trips={trips}/>}
         <section className="surface overview-recent">
@@ -693,19 +710,28 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       {connectionError&&<p className="error" role="alert">{connectionError}</p>}
       <div className="ride-queue-layout">
         <section className="surface queue" aria-labelledby="queue-heading">
-          <div className="panel-head"><h2 id="queue-heading">Recent rides</h2><div className="filters" aria-label="Ride filter">
+          <div className="panel-head">
+            <div><h2 id="queue-heading">Recent rides</h2>{!!shown.length&&<small className="queue-subtotal">{shown.length} rides · {currency.format(shown.reduce((sum,t)=>sum+t.fareMinor,0)/100)}</small>}</div>
+            <div className="filters" aria-label="Ride filter">
             <button aria-pressed={filter === 'all'} onClick={() => { setFilter('all'); changePage(1); }}>All rides</button>
             <button aria-pressed={filter === 'waiting'} onClick={() => { setFilter('waiting'); changePage(1); }}>Waiting</button>
           </div></div>
           <label className="ride-search"><span><Glyph name="search"/> Search recent rides</span>
             <input value={search} type="search" placeholder="Pickup, destination, passenger or driver" onChange={event=>{setSearch(event.target.value);changePage(1);}}/>
           </label>
-          {visibleRides.length ? <ul className="trip-list">{visibleRides.map(trip => <li key={trip.id}>
-            <button aria-haspopup="dialog" onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
-              <div><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <span>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</span>}<span>{time.format(new Date(trip.updatedAt))} · {currency.format(trip.fareMinor / 100)}</span></div>
-              <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
-            </button>
-          </li>)}</ul> : <>{data||connectionError?<p className="empty">{data?'No rides in this view.':'Refresh to try again.'}</p>:<Loading label="Loading rides…"/>}</>}
+          {visibleRides.length ? <div className="rides-table-wrap">
+            <div className="rides-table-head" aria-hidden="true"><span>ID</span><span>Route</span><span>Category</span><span>Updated</span><span>Fare</span><span>Status</span></div>
+            <ul className="trip-list rides-table-body">{visibleRides.map(trip => <li key={trip.id}>
+              <button className="rides-table-row" aria-haspopup="dialog" onClick={() => { setSelectedId(trip.id); setFeedback(undefined); setDriverId(''); }}>
+                <span className="ride-id-cell">#{trip.id.slice(0,8).toUpperCase()}</span>
+                <span className="ride-route-cell"><strong>{locationLabel(trip.pickup,"Pickup pin")} → {locationLabel(trip.dropoff,"Destination pin")}</strong>{trip.pickupAt && <small>Scheduled · {receiptTime.format(new Date(trip.pickupAt))}</small>}</span>
+                <span className="ride-cat-cell">{trip.categoryName??'Standard'}</span>
+                <span className="ride-time-cell">{time.format(new Date(trip.updatedAt))}</span>
+                <span className="ride-fare-cell">{currency.format(trip.fareMinor / 100)}</span>
+                <span className={'status ' + trip.status}>{statuses[trip.status]}</span>
+              </button>
+            </li>)}</ul>
+          </div> : <>{data||connectionError?<p className="empty">{data?'No rides in this view.':'Refresh to try again.'}</p>:<Loading label="Loading rides…"/>}</>}
           {!!shown.length&&<nav className="queue-pages" aria-label="Recent rides pages">
             <p role="status">{first+1}–{first+visibleRides.length} of {shown.length} recent rides</p>
             <div><button className="secondary admin-icon-button page-previous" aria-label="Previous page" title="Previous page" disabled={currentPage===1} onClick={()=>changePage(currentPage-1)}><Glyph name="navigation"/></button>
