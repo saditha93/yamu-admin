@@ -90,9 +90,17 @@ export function Verification({ request, onChange, embedded=false }: { request: R
 function Review({ row, request, done }: { row: Application; request: Request; done: (result: string) => void }) {
   const [checked, setChecked] = useState<Kind[]>([]);
   const [photo, setPhoto] = useState<{ kind: Kind; src: string }>();
+  const [driverPhotos, setDriverPhotos] = useState<{ profilePhoto: string | null; vehiclePhoto: string | null }>({ profilePhoto: null, vehiclePhoto: null });
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void request<{ profilePhoto: string | null; vehiclePhoto: string | null }>('admin/drivers/' + row.driverId + '/photos')
+      .then(res => { if (active && res) setDriverPhotos(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [row.driverId, request]);
   async function view(kind: Kind) {
     setBusy(true);
     setError('');
@@ -115,6 +123,24 @@ function Review({ row, request, done }: { row: Application; request: Request; do
   const pending = row.status === 'pending';
   return <article>
     <div className="verification-toolbar"><h2>{row.fullName}</h2><span className={'status '+(row.status==='approved'?'':row.status==='pending'?'requested':'cancelled')}>{row.status}</span></div>
+    {(driverPhotos.profilePhoto || driverPhotos.vehiclePhoto) && (
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '10px 0' }}>
+        {driverPhotos.profilePhoto && (
+          <img
+            src={'data:image/jpeg;base64,' + driverPhotos.profilePhoto}
+            alt={row.fullName + ' portrait'}
+            style={{ width: 72, height: 72, borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--amber)' }}
+          />
+        )}
+        {driverPhotos.vehiclePhoto && (
+          <img
+            src={'data:image/jpeg;base64,' + driverPhotos.vehiclePhoto}
+            alt={row.vehicle + ' photo'}
+            style={{ width: 168, height: 96, borderRadius: 12, objectFit: 'cover', border: '1px solid var(--border)' }}
+          />
+        )}
+      </div>
+    )}
     <p>{row.plate} · {row.colour} {row.vehicle}</p>
     {row.categoryName&&<p>Vehicle class · {row.categoryName}</p>}
     <p>Licence expires {row.licenceUntil} · Insurance expires {row.insuranceUntil}</p>

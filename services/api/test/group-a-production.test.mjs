@@ -207,3 +207,26 @@ test('Driver Online-Ride Payouts: aggregates completed wallet rides and records 
   assert.equal(Number(drv2.payableMinor), 0);
   assert.ok(list2.body.history.some(h => h.reference === 'BOC-TRANSFER-2026-001'));
 });
+
+test('Driver Profile & Vehicle Photos: upload, Driver read, Rider trip read & Admin read', async () => {
+  const { default: sharp } = await import('sharp');
+  const sampleProfile = (await sharp({ create: { width: 240, height: 240, channels: 3, background: { r: 15, g: 61, b: 62 } } }).jpeg().toBuffer()).toString('base64');
+  const sampleVehicle = (await sharp({ create: { width: 320, height: 200, channels: 3, background: { r: 232, g: 168, b: 56 } } }).jpeg().toBuffer()).toString('base64');
+
+  const up = await call('POST', '/v1/drivers/me/photos', driverId, { profilePhoto: sampleProfile, vehiclePhoto: sampleVehicle });
+  assert.equal(up.status, 200);
+  assert.ok(up.body.profilePhoto && up.body.vehiclePhoto);
+
+  const me = await call('GET', '/v1/drivers/me/photos', driverId);
+  assert.equal(me.status, 200);
+  assert.ok(me.body.profilePhoto && me.body.vehiclePhoto);
+
+  const adminView = await call('GET', `/v1/admin/drivers/${driverId}/photos`, dispatcherId, undefined, 'aal2');
+  assert.equal(adminView.status, 200);
+  assert.ok(adminView.body.profilePhoto && adminView.body.vehiclePhoto);
+
+  const tripRow = (await db.query(`SELECT id FROM yamu.trips WHERE driver_id = $1 ORDER BY updated_at DESC LIMIT 1`, [driverId])).rows[0];
+  const riderView = await call('GET', `/v1/trips/${tripRow.id}/driver-photos`, riderId);
+  assert.equal(riderView.status, 200);
+  assert.ok(riderView.body.profilePhoto && riderView.body.vehiclePhoto);
+});

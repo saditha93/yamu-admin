@@ -34,10 +34,107 @@ async function clean(value:string) {
   } catch { throw new BadRequestException('Choose a clear JPEG photo for each document.'); }
 }
 
+async function cleanPhoto(value: string, maxWidth: number, maxHeight: number) {
+  try {
+    const input = sharp(Buffer.from(value, 'base64'), { limitInputPixels: 6000000, failOn: 'warning' });
+    const meta = await input.metadata();
+    if (!meta.format || !['jpeg', 'png', 'webp'].includes(meta.format) || Math.min(meta.height ?? 0, meta.width ?? 0) < 120) {
+      throw Error();
+    }
+    return await input.rotate().resize({ width: maxWidth, height: maxHeight, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+  } catch {
+    throw new BadRequestException('Choose a clear JPEG/PNG photo (at least 120×120 pixels).');
+  }
+}
+
+const photoUpload = z.strictObject({
+  profilePhoto: z.string().max(1200000).optional(),
+  vehiclePhoto: z.string().max(1200000).optional(),
+}).refine(v => Boolean(v.profilePhoto || v.vehiclePhoto), 'Provide a profile photo or vehicle photo.');
+
 @Controller('v1')
 @UseGuards(AccountGuard)
 export class VerificationController {
   constructor(private readonly db: Database) {}
+
+  @Get('drivers/me/photos')
+  @Header('Cache-Control', 'private, no-store')
+  async myPhotos(@Req() { actor }: ActorRequest) {
+    if (actor.role !== 'driver') throw new ForbiddenException();
+    const row = (await this.db.pool.query<{ profile_photo: Buffer | null; vehicle_photo: Buffer | null; updated_at: Date }>(
+      `SELECT profile_photo, vehicle_photo, updated_at FROM yamu.driver_photos WHERE driver_id = $1`,
+      [actor.id],
+    )).rows[0];
+    return {
+      profilePhoto: row?.profile_photo ? row.profile_photo.toString('base64') : null,
+      vehiclePhoto: row?.vehicle_photo ? row.vehicle_photo.toString('base64') : null,
+      updatedAt: row?.updated_at ?? null,
+    };
+  }
+
+  @Post('drivers/me/photos')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async uploadPhotos(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    if (actor.role !== 'driver') throw new ForbiddenException();
+    const parsed = photoUpload.safeParse(body);
+    if (!parsed.success) throw new BadRequestException('Choose a valid profile or vehicle photo.');
+    const profileBuf = parsed.data.profilePhoto ? await cleanPhoto(parsed.data.profilePhoto, 480, 480) : null;
+    const vehicleBuf = parsed.data.vehiclePhoto ? await cleanPhoto(parsed.data.vehiclePhoto, 900, 600) : null;
+    const saved = (await this.db.pool.query<{ profile_photo: Buffer | null; vehicle_photo: Buffer | null; updated_at: Date }>(
+      `INSERT INTO yamu.driver_photos (driver_id, profile_photo, vehicle_photo, updated_at)
+       VALUES ($1, $2, $3, clock_timestamp())
+       ON CONFLICT (driver_id) DO UPDATE SET
+         profile_photo = COALESCE(EXCLUDED.profile_photo, yamu.driver_photos.profile_photo),
+         vehicle_photo = COALESCE(EXCLUDED.vehicle_photo, yamu.driver_photos.vehicle_photo),
+         updated_at = clock_timestamp()
+       RETURNING profile_photo, vehicle_photo, updated_at`,
+      [actor.id, profileBuf, vehicleBuf],
+    )).rows[0];
+    return {
+      profilePhoto: saved?.profile_photo ? saved.profile_photo.toString('base64') : null,
+      vehiclePhoto: saved?.vehicle_photo ? saved.vehicle_photo.toString('base64') : null,
+      updatedAt: saved?.updated_at ?? null,
+    };
+  }
+
+  @Get('trips/:id/driver-photos')
+  @Header('Cache-Control', 'private, no-store')
+  async tripDriverPhotos(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    const tripId = z.uuid().safeParse(id);
+    if (!tripId.success) throw new NotFoundException();
+    const row = (await this.db.pool.query<{ driver_id: string | null; rider_id: string; profile_photo: Buffer | null; vehicle_photo: Buffer | null }>(
+      `SELECT t.driver_id, t.rider_id, dp.profile_photo, dp.vehicle_photo
+       FROM yamu.trips t
+       LEFT JOIN yamu.driver_photos dp ON dp.driver_id = t.driver_id
+       WHERE t.id = $1`,
+      [tripId.data],
+    )).rows[0];
+    if (!row || (actor.role !== 'dispatcher' && actor.id !== row.rider_id && actor.id !== row.driver_id)) {
+      throw new NotFoundException('Ride not found.');
+    }
+    return {
+      profilePhoto: row.profile_photo ? row.profile_photo.toString('base64') : null,
+      vehiclePhoto: row.vehicle_photo ? row.vehicle_photo.toString('base64') : null,
+    };
+  }
+
+  @Get('admin/drivers/:id/photos')
+  @Header('Cache-Control', 'private, no-store')
+  async adminDriverPhotos(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    if (actor.role !== 'dispatcher') throw new ForbiddenException();
+    const driverId = z.uuid().safeParse(id);
+    if (!driverId.success) throw new NotFoundException();
+    const row = (await this.db.pool.query<{ profile_photo: Buffer | null; vehicle_photo: Buffer | null; updated_at: Date }>(
+      `SELECT profile_photo, vehicle_photo, updated_at FROM yamu.driver_photos WHERE driver_id = $1`,
+      [driverId.data],
+    )).rows[0];
+    return {
+      profilePhoto: row?.profile_photo ? row.profile_photo.toString('base64') : null,
+      vehiclePhoto: row?.vehicle_photo ? row.vehicle_photo.toString('base64') : null,
+      updatedAt: row?.updated_at ?? null,
+    };
+  }
 
   @Get('drivers/me/verification')
   @Header('Cache-Control','private, no-store')
