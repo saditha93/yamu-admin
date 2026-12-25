@@ -268,6 +268,13 @@ class BookingController {
     return this.booking.completeStop(actor,validate(z.uuid(),id),validate(z.strictObject({version:z.int().positive()}),body).version);
   }
 
+  @Post('trips/:id/tip')
+  @HttpCode(200)
+  tip(@Req() {actor}:ActorRequest,@Param('id') id:string,@Body() body:unknown){
+    const {tipMinor}=validate(z.strictObject({tipMinor:z.int().min(0).max(1000000)}),body);
+    return this.booking.tipTrip(actor,validate(z.uuid(),id),tipMinor);
+  }
+
   @Post('trips/:id/:action')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

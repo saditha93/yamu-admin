@@ -23,7 +23,7 @@ type Trip = {
   map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
-  updated_at: Date; cash_recorded_at: Date | null;
+  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number;
 };
 type Offer = { declined_at: Date | null; id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
 // Haversine distance key for both booking-time and presence-triggered matching.
@@ -100,6 +100,7 @@ export class Booking {
       driverAssigned: trip.driver_id !== null,
       updatedAt: trip.updated_at,
       cashRecordedAt: trip.cash_recorded_at,
+      tipMinor: trip.tip_minor ?? 0,
       ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
         ? { pickupPin: this.pickupPin(trip) } : {}),
     };
@@ -717,6 +718,16 @@ export class Booking {
       count: recipients.length,
       recordedAt: new Date().toISOString(),
     };
+  }
+
+  async tipTrip(actor: Actor, tripId: string, tipMinor: number) {
+    this.requireRole(actor, 'rider');
+    const updated = await this.db.pool.query<{ id: string; tipMinor: number }>(
+      `UPDATE yamu.trips SET tip_minor = $3 WHERE id = $1 AND rider_id = $2 AND status = 'completed' RETURNING id, tip_minor AS "tipMinor"`,
+      [tripId, actor.id, tipMinor],
+    );
+    if (!updated.rows[0]) throw new NotFoundException('Completed ride not found.');
+    return updated.rows[0];
   }
 
   async dispatchQueue(actor: Actor) {
