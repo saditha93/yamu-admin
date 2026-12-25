@@ -379,7 +379,8 @@ export class PaymentsController {
           }],
           application_context: {
             brand_name: 'Yamu Taxi',
-            landing_page: 'LOGIN',
+            landing_page: 'BILLING',
+            shipping_preference: 'NO_SHIPPING',
             user_action: 'PAY_NOW',
             return_url: `${apiPublic}/v1/payments/paypal/return?tripId=${trip.id}`,
             cancel_url: `${returnBase}/?payment=cancelled&tripId=${trip.id}`,
