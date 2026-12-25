@@ -10,6 +10,10 @@ type PlatformConfig = {
   paypalLkrPerUsdOverride: number;
   supportPhone: string;
   supportEmail: string;
+  emergencyPoliceNumber?: string;
+  emergencyAmbulanceNumber?: string;
+  offerExpirySeconds?: number;
+  searchTimeoutMinutes?: number;
   announcementBanner: string;
 };
 
@@ -57,6 +61,10 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
       paypalLkrPerUsdOverride: Number(f.get('paypalLkrPerUsdOverride') || 0),
       supportPhone: String(f.get('supportPhone') || '').trim(),
       supportEmail: String(f.get('supportEmail') || '').trim(),
+      emergencyPoliceNumber: String(f.get('emergencyPoliceNumber') || '119').trim(),
+      emergencyAmbulanceNumber: String(f.get('emergencyAmbulanceNumber') || '1990').trim(),
+      offerExpirySeconds: Number(f.get('offerExpirySeconds') || 45),
+      searchTimeoutMinutes: Number(f.get('searchTimeoutMinutes') || 5),
       announcementBanner: String(f.get('announcementBanner') || '').trim(),
     });
   }
@@ -77,6 +85,10 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
           <label>PayPal LKR/USD override (0 = auto live FX)<input name="paypalLkrPerUsdOverride" type="number" min="0" max="1000" step="0.1" defaultValue={cfg.paypalLkrPerUsdOverride} /></label>
           <label>Support phone<input name="supportPhone" defaultValue={cfg.supportPhone} maxLength={40} /></label>
           <label>Support email<input name="supportEmail" type="email" defaultValue={cfg.supportEmail} maxLength={100} /></label>
+          <label>Emergency Police number<input name="emergencyPoliceNumber" defaultValue={cfg.emergencyPoliceNumber ?? '119'} maxLength={20} required /></label>
+          <label>Emergency Ambulance number<input name="emergencyAmbulanceNumber" defaultValue={cfg.emergencyAmbulanceNumber ?? '1990'} maxLength={20} required /></label>
+          <label>Driver offer expiry (seconds)<input name="offerExpirySeconds" type="number" min="15" max="180" defaultValue={cfg.offerExpirySeconds ?? 45} required /></label>
+          <label>Ride search timeout (minutes)<input name="searchTimeoutMinutes" type="number" min="1" max="30" defaultValue={cfg.searchTimeoutMinutes ?? 5} required /></label>
           <label>Live announcement banner (optional)<input name="announcementBanner" placeholder="e.g. Festival surge pricing active in Kandy" defaultValue={cfg.announcementBanner} maxLength={240} /></label>
           <label><input name="freeMapsFallbackEnabled" type="checkbox" defaultChecked={cfg.freeMapsFallbackEnabled} /> Enable automatic OpenMap (OSRM/Nominatim) fallback when Google quota runs out</label>
           <button disabled={busy} className="primary">Save platform settings</button>

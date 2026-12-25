@@ -292,6 +292,10 @@ export class Booking {
       paypalLkrPerUsdOverride: 0,
       supportPhone: '+94 11 200 9268',
       supportEmail: 'support@yamu.taxi',
+      emergencyPoliceNumber: '119',
+      emergencyAmbulanceNumber: '1990',
+      offerExpirySeconds: 45,
+      searchTimeoutMinutes: 5,
       announcementBanner: '',
     };
   }

@@ -38,7 +38,18 @@ const FX_TTL_MS = 6 * 60 * 60 * 1000;
 let fxCache: { rate: number; fetchedAt: number; source: 'live' | 'fallback' } | null = null;
 let fxInFlight: Promise<{ rate: number; source: 'live' | 'override' | 'fallback'; updatedAt: string | null }> | null = null;
 
-async function getLkrPerUsd(): Promise<{ rate: number; source: 'live' | 'override' | 'fallback'; updatedAt: string | null }> {
+async function getLkrPerUsd(db?: Database): Promise<{ rate: number; source: 'live' | 'override' | 'fallback'; updatedAt: string | null }> {
+  if (db) {
+    try {
+      const row = (await db.pool.query<{ v: string | null }>(
+        `SELECT config->>'paypalLkrPerUsdOverride' AS v FROM yamu.platform_settings WHERE id = 1`,
+      )).rows[0];
+      const adminOverride = Number(row?.v);
+      if (Number.isFinite(adminOverride) && adminOverride >= 100 && adminOverride <= 1000) {
+        return { rate: adminOverride, source: 'override', updatedAt: null };
+      }
+    } catch { /* fall through to env / live FX */ }
+  }
   const manual = Number(process.env.PAYPAL_LKR_PER_USD);
   if (process.env.PAYPAL_LKR_PER_USD?.trim() && Number.isFinite(manual) && manual >= 100 && manual <= 1000) {
     return { rate: manual, source: 'override', updatedAt: null };
@@ -165,7 +176,7 @@ export class PaymentsController {
   @Header('Cache-Control', 'no-store')
   async config() {
     const provider = activeCardProvider() ?? 'paypal';
-    const fx = await getLkrPerUsd();
+    const fx = await getLkrPerUsd(this.db);
     return {
       provider,
       currency: 'LKR',
@@ -254,7 +265,7 @@ export class PaymentsController {
 
     if (provider === 'paypal') {
       const apiPublic = (process.env.PUBLIC_API_URL ?? 'https://api-staging.yamu.taxi').replace(/\/$/, '');
-      const fx = await getLkrPerUsd();
+      const fx = await getLkrPerUsd(this.db);
       const usdValue = lkrMinorToUsd(amountMinor, fx.rate);
       const order = await paypalPost<{
         id: string; status: string; links?: { rel: string; href: string }[];
