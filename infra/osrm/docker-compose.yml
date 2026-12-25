@@ -1,0 +1,15 @@
+services:
+  osrm-sri-lanka:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    container_name: yamu-osrm-lk
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./data:/data
+    command: osrm-routed --algorithm mld --max-table-size 100 /data/sri-lanka-latest.osrm
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:5000/route/v1/driving/79.8612,6.9271;80.6337,7.2906?overview=false' | grep -q Ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

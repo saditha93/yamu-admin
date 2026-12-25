@@ -1420,3 +1420,32 @@ test('nearby drivers returns anonymized supply with ETA and driver zones exposes
  assert.ok(Array.isArray(zones.body));
  await call('driver2',track,{action:'stop',lease});
 });
+
+test('back-to-back pre-queuing offers next ride to an in_progress driver with acceptNextRide enabled',async()=>{
+ await call('dispatcher','/v1/admin/matching',{routeId,enabled:true});
+ await call('driver','/v1/drivers/me/preferences',{acceptNextRide:true});
+ const track='/v1/drivers/me/tracking';
+ const {lease}=(await call('driver',track,{action:'start'})).body;
+ try {
+  await call('driver',track,{action:'fix',lease,point:{latitude:7,longitude:81,capturedAt:Date.now()}});
+  const r1=await call('rider','/v1/trips',{quoteId:await makeQuote('rider')});
+  assert.equal(r1.status,200);
+  const o1=(await call('driver','/v1/drivers/me/offers')).body[0];
+  assert.ok(o1);
+  await call('driver','/v1/offers/'+o1.id+'/accept',{});
+  await call('driver','/v1/trips/'+r1.body.id+'/arrive',{});
+  const pin1=(await call('rider','/v1/trips/'+r1.body.id)).body.pickupPin;
+  await call('driver','/v1/trips/'+r1.body.id+'/start',{pin:pin1});
+  await call('driver',track,{action:'fix',lease,point:{latitude:7,longitude:81,capturedAt:Date.now()+50}});
+  // Second rider books while driver is still in_progress -> driver gets pre-queued offer
+  const r2=await call('rider2','/v1/trips',{quoteId:await makeQuote('rider2')});
+  assert.equal(r2.status,200);
+  const queuedOffers=(await call('driver','/v1/drivers/me/offers')).body;
+  assert.ok(queuedOffers.some(o=>o.id), 'Expected back-to-back pre-queued offer for in_progress driver');
+  await call('driver','/v1/trips/'+r1.body.id+'/complete',{});
+  await call('rider2','/v1/trips/'+r2.body.id+'/cancel',{reason:'Plans changed'});
+ } finally {
+  await call('driver','/v1/drivers/me/preferences',{acceptNextRide:false});
+  await call('driver',track,{action:'stop',lease});
+ }
+});

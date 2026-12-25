@@ -859,7 +859,10 @@ export class Booking {
        WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=o.driver_id AND dc.category_code=q.category_code)
          AND (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=$1) OR
            EXISTS(SELECT FROM yamu.driver_tracking d JOIN yamu.driver_presence p ON p.driver_id=d.driver_id
-             WHERE d.driver_id=$1 AND d.enabled AND p.captured_at>clock_timestamp()-interval '30 seconds'))
+             WHERE d.driver_id=$1 AND d.enabled AND p.captured_at>clock_timestamp()-interval '30 seconds') OR
+           EXISTS(SELECT FROM yamu.driver_tracking d JOIN yamu.trips cur ON cur.driver_id=d.driver_id AND cur.status='in_progress'
+             JOIN yamu.trip_locations l ON l.trip_id=cur.id JOIN yamu.driver_preferences dp ON dp.driver_id=d.driver_id AND dp.accept_next_ride
+             WHERE d.driver_id=$1 AND d.enabled AND l.captured_at>clock_timestamp()-interval '30 seconds'))
          AND o.declined_at IS NULL AND o.expires_at > clock_timestamp() AND t.status = 'requested'
          AND t.updated_at > clock_timestamp()-interval '5 minutes'
        ORDER BY o.expires_at LIMIT 20`, [actor.id],
