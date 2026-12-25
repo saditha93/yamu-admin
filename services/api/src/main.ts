@@ -121,6 +121,38 @@ class BookingController {
     }),body));
   }
 
+  @Post('admin/pricing-plans')
+  @HttpCode(200)
+  createPricingPlan(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.createPricingPlan(actor, validate(z.strictObject({
+      pickup: z.string().trim().min(2).max(80),
+      dropoff: z.string().trim().min(2).max(80),
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      baseLkr: z.int().min(0).max(10000),
+      kmLkr: z.int().min(1).max(10000),
+      radiusKm: z.int().min(1).max(100),
+      surgePercent: z.int().min(100).max(200).optional(),
+    }), body));
+  }
+
+  @Get('admin/roles')
+  @Header('Cache-Control', 'no-store')
+  listRoles(@Req() { actor }: ActorRequest) {
+    return this.booking.customRoles(actor);
+  }
+
+  @Post('admin/roles')
+  @HttpCode(200)
+  saveRole(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.customRoles(actor, validate(z.strictObject({
+      code: z.string().trim().regex(/^[a-z][a-z0-9_-]{1,31}$/),
+      name: z.string().trim().min(2).max(60),
+      description: z.string().trim().max(200).optional(),
+      permissions: z.array(z.enum(['dispatch', 'finance', 'pricing', 'promotions', 'verification', 'analytics', 'broadcast', 'refunds', 'roles'])).min(1).max(9),
+    }), body));
+  }
+
   @Post('quotes')
   quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const input=validate(z.strictObject({routeId:z.uuid(),compare:z.literal(true).optional(),categoryCode:categoryCode.optional()}),body);

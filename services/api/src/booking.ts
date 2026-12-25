@@ -213,6 +213,48 @@ export class Booking {
     )).rows;
   }
 
+  async createPricingPlan(actor: Actor, plan: {
+    pickup: string; dropoff: string; latitude: number; longitude: number;
+    baseLkr: number; kmLkr: number; radiusKm: number; surgePercent?: number;
+  }) {
+    this.requireRole(actor, 'dispatcher');
+    const surge = plan.surgePercent ?? 100;
+    const fareMinor = Math.max(10000, Math.round((plan.baseLkr + plan.kmLkr * 5) * 100));
+    const created = await this.db.pool.query(
+      `INSERT INTO yamu.service_routes (pickup, dropoff, fare_minor, enabled, auto_offer, map_enabled, route_changes_enabled, pickup_lat, pickup_lon, base_lkr, km_lkr, radius_km, surge_percent)
+       VALUES ($1, $2, $3, true, true, true, true, $4, $5, $6, $7, $8, $9)
+       RETURNING id, pickup, dropoff, map_enabled AS enabled, route_changes_enabled AS "routeChangesEnabled",
+                 base_lkr AS "baseLkr", km_lkr AS "kmLkr", radius_km AS "radiusKm", surge_percent AS "surgePercent"`,
+      [plan.pickup, plan.dropoff, fareMinor, plan.latitude, plan.longitude, plan.baseLkr, plan.kmLkr, plan.radiusKm, surge],
+    );
+    await this.db.pool.query(
+      `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $1, 'pricing_plan_created', $2)`,
+      [actor.id, `Created pricing plan ${plan.pickup} -> ${plan.dropoff} (Base LKR ${plan.baseLkr}, ${plan.kmLkr}/km, ${plan.radiusKm}km)`],
+    );
+    return created.rows[0];
+  }
+
+  async customRoles(actor: Actor, input?: { code: string; name: string; description?: string; permissions: string[] }) {
+    this.requireRole(actor, 'dispatcher');
+    if (input) {
+      await this.db.pool.query(
+        `INSERT INTO yamu.custom_roles (code, name, description, permissions, created_by)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (code) DO UPDATE
+           SET name = EXCLUDED.name, description = EXCLUDED.description, permissions = EXCLUDED.permissions`,
+        [input.code, input.name, input.description ?? '', input.permissions, actor.id],
+      );
+      await this.db.pool.query(
+        `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $1, 'role_created', $2)`,
+        [actor.id, `Saved role ${input.code} (${input.name}) with ${input.permissions.length} permissions`],
+      );
+    }
+    return (await this.db.pool.query(
+      `SELECT code, name, description, permissions, created_at AS "createdAt"
+       FROM yamu.custom_roles ORDER BY code`,
+    )).rows;
+  }
+
   async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean; surgePercent?:number }) {
     this.requireRole(actor, 'dispatcher');
     if (settings) {

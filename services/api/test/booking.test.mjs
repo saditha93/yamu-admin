@@ -1449,3 +1449,20 @@ test('back-to-back pre-queuing offers next ride to an in_progress driver with ac
   await call('driver',track,{action:'stop',lease});
  }
 });
+
+test('admin can create new pricing plans and custom RBAC roles with audit logging',async()=>{
+ assert.equal((await call('rider','/v1/admin/roles')).status,403);
+ const plan=await call('dispatcher','/v1/admin/pricing-plans',{
+  pickup:'Galle Fort',dropoff:'Unawatuna',latitude:6.0329,longitude:80.2168,baseLkr:300,kmLkr:120,radiusKm:25,surgePercent:110,
+ });
+ assert.equal(plan.status,200);
+ assert.equal(plan.body.pickup,'Galle Fort');
+ assert.equal(plan.body.surgePercent,110);
+
+ const roles=await call('dispatcher','/v1/admin/roles',{
+  code:'regional_lead',name:'Regional Manager',description:'Manages Uva & Southern zones',
+  permissions:['dispatch','pricing','analytics','broadcast'],
+ });
+ assert.equal(roles.status,200);
+ assert.ok(roles.body.some(r=>r.code==='regional_lead'&&r.permissions.includes('pricing')));
+});

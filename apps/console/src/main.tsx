@@ -354,6 +354,38 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
         {surge>100&&<button type="button" disabled={busy} className="secondary" onClick={()=>void load({routeId:rate.id,enabled:rate.enabled,routeChangesEnabled:rate.routeChangesEnabled??true,baseLkr:rate.baseLkr,kmLkr:rate.kmLkr,radiusKm:rate.radiusKm,surgePercent:100})}>Reset to 1.00x</button>}
       </div>
     </form>;})}
+    <form className="map-rate" onSubmit={async event=>{
+      event.preventDefault();
+      const form=event.currentTarget;
+      const fields=new FormData(form);
+      setBusy(true);setMessage('');
+      try{
+        await call(auth,'admin/pricing-plans',{
+          pickup:String(fields.get('pickup')||'').trim(),
+          dropoff:String(fields.get('dropoff')||'').trim(),
+          latitude:Number(fields.get('latitude')),
+          longitude:Number(fields.get('longitude')),
+          baseLkr:Number(fields.get('base')),
+          kmLkr:Number(fields.get('km')),
+          radiusKm:Number(fields.get('radius')),
+          surgePercent:Number(fields.get('surge')||100),
+        });
+        form.reset();
+        await load();
+        setMessage('New pricing plan created and enabled.');
+      }catch(e){setMessage(e instanceof Error?e.message:'Could not create pricing plan.');setBusy(false);}
+    }}>
+      <div className="category-card-head"><strong>Create pricing plan / service zone</strong><span className="category-pill">New plan</span></div>
+      <label>Zone / Pickup hub<input name="pickup" placeholder="Galle Fort" required maxLength={80}/></label>
+      <label>Default destination<input name="dropoff" placeholder="Unawatuna" required maxLength={80}/></label>
+      <label>Center latitude<input name="latitude" type="number" step="0.0001" defaultValue="6.9271" required/></label>
+      <label>Center longitude<input name="longitude" type="number" step="0.0001" defaultValue="79.8612" required/></label>
+      <label>Radius (km)<input name="radius" type="number" min="1" max="100" defaultValue="25" required/></label>
+      <label>Base fare (LKR)<input name="base" type="number" min="0" max="10000" defaultValue="250" required/></label>
+      <label>Per km (LKR)<input name="km" type="number" min="1" max="10000" defaultValue="110" required/></label>
+      <label>Surge % (100–200)<input name="surge" type="number" min="100" max="200" step="5" defaultValue="100" required/></label>
+      <button disabled={busy} className="primary">Create pricing plan</button>
+    </form>
   </details>;
 }
 
@@ -507,18 +539,40 @@ function Analytics({trips}:{trips:Trip[]}){
   const completed=trips.filter(trip=>trip.status==='completed');
   const cancelled=trips.filter(trip=>trip.status==='cancelled');
   const active=trips.length-completed.length-cancelled.length;
+  const totalRevenueMinor=completed.reduce((sum,t)=>sum+t.fareMinor,0);
+  const cashRevenueMinor=completed.filter(t=>(t.paymentMethod??'cash')==='cash').reduce((sum,t)=>sum+t.fareMinor,0);
+  const cardRevenueMinor=completed.filter(t=>t.paymentMethod==='card').reduce((sum,t)=>sum+t.fareMinor,0);
+  const totalTipsMinor=completed.reduce((sum,t)=>sum+(t.tipMinor??0),0);
+  const totalDiscountsMinor=completed.reduce((sum,t)=>sum+(t.discountMinor??0),0);
+  const completionRate=trips.length?Math.round((completed.length/trips.length)*100):0;
+  const avgFareMinor=completed.length?Math.round(totalRevenueMinor/completed.length):0;
   const groups=[
     {label:'Completed',count:completed.length,color:'var(--vivid-emerald)'},
     {label:'In progress or waiting',count:active,color:'var(--vivid-sky)'},
     {label:'Cancelled',count:cancelled.length,color:'var(--vivid-coral)'},
   ];
-  const categories=new Map<string,number>();
+  const categories=new Map<string,{count:number;revenue:number}>();
   for(const trip of trips){
     const category=trip.categoryName??'Standard taxi';
-    categories.set(category,(categories.get(category)??0)+1);
+    const cur=categories.get(category)??{count:0,revenue:0};
+    categories.set(category,{count:cur.count+1,revenue:cur.revenue+(trip.status==='completed'?trip.fareMinor:0)});
+  }
+  const reasons=new Map<string,number>();
+  for(const trip of cancelled){
+    const r=trip.cancellationReason||'Unspecified';
+    reasons.set(r,(reasons.get(r)??0)+1);
   }
   return <>
-    <p>Showing the latest {trips.length} rides in dispatch.</p>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8}}>
+      <p>Executive analytics across the latest {trips.length} rides.</p>
+      {!!trips.length&&<button type="button" className="secondary" onClick={()=>exportTrips(trips)}>Export analytics CSV</button>}
+    </div>
+    <div className="kpi-grid">
+      <article className="surface kpi-card"><span>Completion rate</span><strong>{completionRate}%</strong><small>{completed.length} of {trips.length} rides</small></article>
+      <article className="surface kpi-card"><span>Gross ride revenue</span><strong>{currency.format(totalRevenueMinor/100)}</strong><small>Avg {currency.format(avgFareMinor/100)} / ride</small></article>
+      <article className="surface kpi-card"><span>Cash vs PayPal / Card</span><strong>{currency.format(cashRevenueMinor/100)}</strong><small>Online: {currency.format(cardRevenueMinor/100)}</small></article>
+      <article className="surface kpi-card"><span>Driver tips &amp; discounts</span><strong>{currency.format(totalTipsMinor/100)}</strong><small>Promo discounts: {currency.format(totalDiscountsMinor/100)}</small></article>
+    </div>
     <RideTrends trips={trips}/>
     {!!trips.length&&<SectionTabs id="analytics-views" label="Analytics views" tabs={[
       {label:'Ride outcomes',icon:'chart',content:<section className="surface matching analytics-chart">
@@ -528,16 +582,18 @@ function Analytics({trips}:{trips:Trip[]}){
         </div>)}
       </section>},
       {label:'Vehicle categories',icon:'car',content:<section className="surface matching analytics-chart">
-        <h2>Rides by vehicle category</h2>
-        {[...categories].sort((a,b)=>b[1]-a[1]).map(([name,count])=><div key={name}>
-          <div><strong>{name}</strong><span>{count}</span></div>
-          <div className="analytics-bar" aria-hidden="true"><span style={{width:(count/trips.length*100)+'%',background:'var(--vivid-violet)'}}/></div>
+        <h2>Rides &amp; revenue by vehicle category</h2>
+        {[...categories].sort((a,b)=>b[1].count-a[1].count).map(([name,stat])=><div key={name}>
+          <div><strong>{name}</strong><span>{stat.count} rides · {currency.format(stat.revenue/100)}</span></div>
+          <div className="analytics-bar" aria-hidden="true"><span style={{width:(stat.count/trips.length*100)+'%',background:'var(--vivid-violet)'}}/></div>
         </div>)}
       </section>},
-      {label:'Cash fares',icon:'cash',content:<section className="surface matching analytics-chart">
-        <h2>Cash fares on completed rides</h2>
-        <strong>{currency.format(completed.filter(trip=>trip.cashRecordedAt).reduce((total,trip)=>total+trip.fareMinor,0)/100)}</strong>
-        <p>{completed.filter(trip=>trip.cashRecordedAt).length} completed rides with recorded cash</p>
+      {label:'Cancellations',icon:'x',content:<section className="surface matching analytics-chart">
+        <h2>Cancellation breakdown</h2>
+        {reasons.size?[...reasons].sort((a,b)=>b[1]-a[1]).map(([reason,count])=><div key={reason}>
+          <div><strong>{reason}</strong><span>{count}</span></div>
+          <div className="analytics-bar" aria-hidden="true"><span style={{width:(count/Math.max(1,cancelled.length)*100)+'%',background:'var(--vivid-coral)'}}/></div>
+        </div>):<p>No cancelled rides in this window.</p>}
       </section>},
     ]}/>}
   </>;
