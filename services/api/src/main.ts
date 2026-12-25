@@ -117,10 +117,11 @@ class BookingController {
       quoteId: z.uuid(),
       additionalRide: z.boolean().optional(),
       discountMinor:z.int().min(0).optional(),
+      paymentMethod: z.enum(['cash', 'lankaqr', 'card', 'wallet']).optional(),
       guestName: z.string().trim().min(2).max(60)
         .regex(/^[\p{L}\p{M}][\p{L}\p{M} .’'\-\u200C\u200D]*$/u).optional(),
     }), body);
-    return this.booking.book(actor, input.quoteId, input.guestName,input.additionalRide,input.discountMinor);
+    return this.booking.book(actor, input.quoteId, input.guestName,input.additionalRide,input.discountMinor,input.paymentMethod);
   }
 
   @Get('receipts')
@@ -158,6 +159,22 @@ class BookingController {
   @Get('drivers/me/tracking')
   @Header('Cache-Control','no-store')
   trackingStatus(@Req() {actor}:ActorRequest) {return this.booking.trackingStatus(actor);}
+
+  @Get('drivers/me/preferences')
+  @Header('Cache-Control', 'no-store')
+  driverPreferences(@Req() { actor }: ActorRequest) {
+    return this.booking.driverPreferences(actor);
+  }
+
+  @Post('drivers/me/preferences')
+  @HttpCode(200)
+  saveDriverPreferences(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    const input = validate(z.strictObject({
+      destinationLabel: z.string().trim().min(2).max(80).nullable().optional(),
+      acceptNextRide: z.boolean().optional(),
+    }), body);
+    return this.booking.driverPreferences(actor, input);
+  }
 
   @Post('drivers/me/tracking')
   @HttpCode(200)

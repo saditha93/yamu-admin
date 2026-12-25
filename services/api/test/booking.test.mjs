@@ -1379,3 +1379,26 @@ test('referrals reward a referrer only after an eligible first completed ride',a
  assert.equal(preview.body.discountMinor,5000);
  await call('driver2',track,{action:'stop',lease});
 });
+
+test('driver preferences persist On My Way destination and back-to-back ride toggle',async()=>{
+ assert.equal((await call('rider','/v1/drivers/me/preferences')).status,403);
+ const initial=await call('driver','/v1/drivers/me/preferences');
+ assert.equal(initial.status,200);
+ assert.deepEqual(initial.body,{destinationLabel:null,acceptNextRide:false});
+ const saved=await call('driver','/v1/drivers/me/preferences',{destinationLabel:'Ella Town',acceptNextRide:true});
+ assert.equal(saved.status,200);
+ assert.deepEqual(saved.body,{destinationLabel:'Ella Town',acceptNextRide:true});
+ const cleared=await call('driver','/v1/drivers/me/preferences',{destinationLabel:null});
+ assert.equal(cleared.status,200);
+ assert.deepEqual(cleared.body,{destinationLabel:null,acceptNextRide:true});
+});
+
+test('trips record cash paymentMethod and guard unconfigured digital checkout',async()=>{
+ const quoteId=await makeQuote('rider');
+ const blocked=await call('rider','/v1/trips',{quoteId,paymentMethod:'lankaqr'});
+ assert.equal(blocked.status,409);
+ const booked=await call('rider','/v1/trips',{quoteId,paymentMethod:'cash'});
+ assert.equal(booked.status,200);
+ assert.equal(booked.body.paymentMethod,'cash');
+ await call('rider','/v1/trips/'+booked.body.id+'/cancel',{reason:'Plans changed'});
+});

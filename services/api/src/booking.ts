@@ -23,7 +23,7 @@ type Trip = {
   map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
-  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number;
+  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number; payment_method?: 'cash' | 'lankaqr' | 'card' | 'wallet';
 };
 type Offer = { declined_at: Date | null; id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
 // Haversine distance key for both booking-time and presence-triggered matching.
@@ -101,6 +101,7 @@ export class Booking {
       updatedAt: trip.updated_at,
       cashRecordedAt: trip.cash_recorded_at,
       tipMinor: trip.tip_minor ?? 0,
+      paymentMethod: trip.payment_method ?? 'cash',
       ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
         ? { pickupPin: this.pickupPin(trip) } : {}),
     };
@@ -291,8 +292,11 @@ export class Booking {
         SELECT id,version,NULL,'cancelled' FROM expired`, [riderId,tripId]);
   }
 
-  async book(actor: Actor, quoteId: string, guestName?: string, additionalRide=false,acceptedDiscount?:number) {
+  async book(actor: Actor, quoteId: string, guestName?: string, additionalRide=false,acceptedDiscount?:number,paymentMethod:'cash'|'lankaqr'|'card'|'wallet'='cash') {
     this.requireRole(actor, 'rider');
+    if (paymentMethod !== 'cash') {
+      throw new ConflictException('Digital checkout (LankaQR, Card, Wallet) activates once merchant settlement is configured. Use Cash for now.');
+    }
     await this.expireSearches(actor.id);
     try {
       return await this.db.transaction(async client => {
@@ -317,10 +321,10 @@ export class Booking {
         if((acceptedDiscount??0)!==quote.rows[0].discount_minor)throw new ConflictException('Review the current discount before booking.');
         if(promo&&await discount(client,quoteId,actor.id,promo)!==quote.rows[0].discount_minor)throw new ConflictException('Promotion changed. Request a new quote.');
         const inserted = await client.query<{ id: string }>(
-          `INSERT INTO yamu.trips (quote_id,rider_id,guest_name,rider_slot)
-           SELECT q.id,q.rider_id,$2,$3 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
+          `INSERT INTO yamu.trips (quote_id,rider_id,guest_name,rider_slot,payment_method)
+           SELECT q.id,q.rider_id,$2,$3,$4 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
            JOIN yamu.vehicle_categories vc ON vc.code=q.category_code AND vc.enabled
-           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null,slot],
+           WHERE q.id = $1 AND q.expires_at > clock_timestamp() AND r.enabled AND (q.map_details IS NULL OR r.map_enabled) RETURNING id`, [quoteId, guestName ?? null,slot,paymentMethod],
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
@@ -882,6 +886,38 @@ export class Booking {
       );
       return { updated: !!result.rowCount };
     });
+  }
+
+  async driverPreferences(actor: Actor, update?: { destinationLabel?: string | null; acceptNextRide?: boolean }) {
+    this.requireRole(actor, 'driver');
+    if (update) {
+      const existing = (await this.db.pool.query<{ destinationLabel: string | null; acceptNextRide: boolean }>(
+        `SELECT destination_label AS "destinationLabel", accept_next_ride AS "acceptNextRide"
+         FROM yamu.driver_preferences WHERE driver_id = $1`, [actor.id],
+      )).rows[0];
+      const nextLabel = update.destinationLabel !== undefined
+        ? (update.destinationLabel?.trim() || null)
+        : (existing?.destinationLabel ?? null);
+      const nextQueue = update.acceptNextRide !== undefined
+        ? update.acceptNextRide
+        : (existing?.acceptNextRide ?? false);
+      const saved = await this.db.pool.query<{ destinationLabel: string | null; acceptNextRide: boolean }>(
+        `INSERT INTO yamu.driver_preferences (driver_id, destination_label, accept_next_ride, updated_at)
+         VALUES ($1, $2, $3, clock_timestamp())
+         ON CONFLICT (driver_id) DO UPDATE
+           SET destination_label = EXCLUDED.destination_label,
+               accept_next_ride = EXCLUDED.accept_next_ride,
+               updated_at = clock_timestamp()
+         RETURNING destination_label AS "destinationLabel", accept_next_ride AS "acceptNextRide"`,
+        [actor.id, nextLabel, nextQueue],
+      );
+      return saved.rows[0];
+    }
+    const row = (await this.db.pool.query<{ destinationLabel: string | null; acceptNextRide: boolean }>(
+      `SELECT destination_label AS "destinationLabel", accept_next_ride AS "acceptNextRide"
+       FROM yamu.driver_preferences WHERE driver_id = $1`, [actor.id],
+    )).rows[0];
+    return row ?? { destinationLabel: null, acceptNextRide: false };
   }
 
   async act(actor: Actor, tripId: string, action: Action, pin?: string, reason?: string) {
