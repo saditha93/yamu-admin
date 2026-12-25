@@ -174,6 +174,8 @@ export class Booking {
 
   async nearbyDrivers(actor: Actor, point: Point) {
     this.requireRole(actor, 'rider');
+    const cfg = await this.platformSettings();
+    const maxMeters = Math.max(1000, Math.min(50000, Number(cfg.nearbyRadiusKm ?? 8) * 1000));
     const rows = (await this.db.pool.query<{ latitude: number; longitude: number; categoryCode: string }>(
       `SELECT p.latitude, p.longitude, COALESCE(dc.category_code, 'standard') AS "categoryCode"
        FROM yamu.driver_presence p
@@ -195,7 +197,7 @@ export class Booking {
           etaMinutes: Math.max(2, Math.ceil(meters / 400)),
         };
       })
-      .filter(d => d.distanceMeters <= 8000)
+      .filter(d => d.distanceMeters <= maxMeters)
       .sort((a, b) => a.distanceMeters - b.distanceMeters)
       .slice(0, 15);
     return {
