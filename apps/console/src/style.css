@@ -549,3 +549,17 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .audit-tag.verification { background:#E0F2FE; color:#0369A1; border-color:#BAE6FD; }
 .audit-tag.finance { background:#DCFCE7; color:#15803D; border-color:#BBF7D0; }
 .audit-tag.policy { background:#FEF3C7; color:#92400E; border-color:#FDE68A; }
+
+.rider-crm-row { display:grid; gap:10px; padding:12px 14px; border:1px solid var(--border); border-radius:14px; background:var(--bg-surface); }
+.rider-crm-main { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+.rider-crm-identity { flex:1; min-width:180px; display:grid; gap:2px; }
+.rider-crm-identity small { color:var(--ink-secondary); font-size:.82rem; }
+.rider-crm-action { display:flex; flex-wrap:wrap; gap:10px; padding-top:8px; border-top:1px solid var(--border); }
+.rider-crm-action input { flex:1; min-width:200px; }
+
+.broadcast-card { padding:1.15rem 1.25rem; display:grid; gap:12px; margin-bottom:1.25rem; }
+.broadcast-form { display:grid; grid-template-columns:190px 150px minmax(0,1fr) auto; gap:10px; align-items:center; }
+.broadcast-preview { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-radius:12px; background:var(--brand-accent-soft); border:1px solid var(--brand-accent); }
+.broadcast-preview small { color:var(--ink-secondary); }
+.broadcast-sent { margin:0; padding:10px 14px; border-radius:12px; background:#DCFCE7; color:#15803D; font-weight:700; font-size:.9rem; }
+@media(max-width:860px) { .broadcast-form { grid-template-columns:minmax(0,1fr); } }

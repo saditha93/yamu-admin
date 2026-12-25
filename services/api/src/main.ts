@@ -190,6 +190,32 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   audit(@Req() { actor }: ActorRequest) { return this.booking.auditLog(actor); }
 
+  @Get('admin/riders')
+  @Header('Cache-Control', 'no-store')
+  riders(@Req() { actor }: ActorRequest) { return this.booking.riders(actor); }
+
+  @Post('admin/riders/:id/status')
+  @HttpCode(200)
+  riderStatus(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = validate(z.strictObject({
+      enabled: z.boolean(),
+      reason: z.string().trim().min(3).max(200),
+    }), body);
+    return this.booking.setRiderStatus(actor, validate(z.uuid(), id), input.enabled, input.reason);
+  }
+
+  @Post('admin/broadcast')
+  @HttpCode(200)
+  broadcast(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    const input = validate(z.strictObject({
+      mode: z.enum(['preview', 'send']),
+      audience: z.enum(['online', 'available', 'all_approved']),
+      categoryCode: categoryCode.optional(),
+      message: z.string().trim().min(5).max(240),
+    }), body);
+    return this.booking.broadcastDrivers(actor, input);
+  }
+
   @Post('admin/trips/:id/offers')
   @HttpCode(200)
   offer(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {

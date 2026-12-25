@@ -1,5 +1,7 @@
 import { FleetMap, type FleetDriver } from './FleetMap';
 import { AuditLog } from './AuditLog';
+import { Riders } from './Riders';
+import { Broadcast } from './Broadcast';
 import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
@@ -426,13 +428,14 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
-const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff','audit','security'] as const;
+const dispatchPages=['overview','analytics','rides','drivers','riders','scheduled','pricing','finance','policies','safety','staff','audit','security'] as const;
 type DispatchPage=typeof dispatchPages[number];
 const dispatchTitles:Record<DispatchPage,string>={
   overview:'Overview',
   analytics:'Analytics',
   rides:'Ride dispatch',
   drivers:'Drivers & Verification',
+  riders:'Riders CRM',
   scheduled:'Schedules',
   pricing:'Pricing and promotions',
   finance:'Finance',
@@ -644,7 +647,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
         <nav className="admin-nav-group" aria-label="Dispatch sections">
           {[
             {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
-            {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['safety','Safety, SOS & Support','shield']]},
+            {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['riders','Riders CRM','users'],['safety','Safety, SOS & Support','shield']]},
             {label:'Staff',links:[['staff','Staff access','users'],['audit','Audit log','shield'],['security','Account security','lock']]},
             {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Zones, Surge & Rules','settings']]},
           ].map(group=><div className="admin-nav-group" key={group.label}>
@@ -692,6 +695,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
         })()}
       </dl>
         {data&&<FleetMap drivers={data.drivers} trips={trips}/>}
+        {data&&(scope==='admin'||scope==='dispatch')&&<Broadcast request={(path,body)=>call(auth,path,body)}/>}
         {data&&<RideTrends trips={trips}/>}
         <section className="surface overview-recent">
           <div className="panel-head"><h2>Recent dispatch activity</h2><a className="summary-link" href="#rides">View all <Glyph name="route"/></a></div>
@@ -798,6 +802,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       {section==='drivers'&&scope==='verification'&&<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>{}} embedded/>}
       {section==='security'&&<BackupAuthenticator auth={auth}/>}
       {section==='staff'&&scope==='admin'&&<Staff request={(path,body)=>call(auth,path,body)}/>}
+      {section==='riders'&&(scope==='admin'||scope==='support')&&<Riders request={(path,body)=>call(auth,path,body)} canManage={scope==='admin'}/>}
       {section==='audit'&&scope==='admin'&&<AuditLog request={(path,body)=>call(auth,path,body)}/>}
       {section==='drivers'&&scope==='admin'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="driver-views" label="Driver views" tabs={[

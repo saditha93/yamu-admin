@@ -631,6 +631,86 @@ export class Booking {
     )).rows;
   }
 
+  async riders(actor: Actor) {
+    this.requireRole(actor, 'dispatcher');
+    return (await this.db.pool.query(
+      `SELECT a.id, a.display_name AS "displayName", a.enabled,
+          COALESCE(s.total_rides, 0)::int AS "totalRides",
+          COALESCE(s.completed_rides, 0)::int AS "completedRides",
+          COALESCE(s.cancelled_rides, 0)::int AS "cancelledRides",
+          COALESCE(s.spend_minor, 0)::bigint::text AS "spendMinor",
+          s.last_ride_at AS "lastRideAt"
+        FROM yamu.accounts a
+        LEFT JOIN LATERAL (
+          SELECT count(*) AS total_rides,
+            count(*) FILTER (WHERE status = 'completed') AS completed_rides,
+            count(*) FILTER (WHERE status = 'cancelled') AS cancelled_rides,
+            coalesce(sum(fare_minor) FILTER (WHERE status = 'completed'), 0) AS spend_minor,
+            max(updated_at) AS last_ride_at
+          FROM yamu.trips t WHERE t.rider_id = a.id
+        ) s ON true
+        WHERE a.role = 'rider'
+        ORDER BY s.last_ride_at DESC NULLS LAST, a.display_name
+        LIMIT 200`,
+    )).rows;
+  }
+
+  async setRiderStatus(actor: Actor, riderId: string, enabled: boolean, reason: string) {
+    this.requireRole(actor, 'dispatcher');
+    const updated = await this.db.pool.query<{ id: string; displayName: string; enabled: boolean }>(
+      `UPDATE yamu.accounts SET enabled = $2 WHERE id = $1 AND role = 'rider' RETURNING id, display_name AS "displayName", enabled`,
+      [riderId, enabled],
+    );
+    const rider = updated.rows[0];
+    if (!rider) throw new NotFoundException('Rider account not found.');
+    await this.db.pool.query(
+      `INSERT INTO yamu.staff_access_events(actor_id, target_id, action, detail) VALUES($1, $2, $3, $4)`,
+      [actor.id, rider.id, enabled ? 'rider_restored' : 'rider_suspended', reason.trim() || (enabled ? 'Restored rider access' : 'Suspended rider access')],
+    );
+    return rider;
+  }
+
+  async broadcastDrivers(
+    actor: Actor,
+    input: { mode: 'preview' | 'send'; audience: 'online' | 'available' | 'all_approved'; categoryCode?: string; message: string },
+  ) {
+    this.requireRole(actor, 'dispatcher');
+    const rows = (await this.db.pool.query<{ id: string; displayName: string; categoryCode: string | null; online: boolean; available: boolean }>(
+      `SELECT a.id, a.display_name AS "displayName", dc.category_code AS "categoryCode",
+          EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS online,
+          NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id AND t.status IN ('assigned','arrived','in_progress'))
+            AND EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS available
+        FROM yamu.accounts a
+        LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
+        WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')}
+          AND ($1::text IS NULL OR COALESCE(dc.category_code, 'standard') = $1)
+        ORDER BY a.display_name LIMIT 200`,
+      [input.categoryCode ?? null],
+    )).rows;
+
+    const recipients = rows.filter(d =>
+      input.audience === 'all_approved' ? true : input.audience === 'online' ? d.online : d.available,
+    );
+
+    if (input.mode === 'preview') {
+      return {
+        mode: 'preview',
+        count: recipients.length,
+        names: recipients.slice(0, 12).map(r => r.displayName),
+      };
+    }
+
+    await this.db.pool.query(
+      `INSERT INTO yamu.staff_access_events(actor_id, target_id, action, detail) VALUES($1, $1, 'driver_broadcast', $2)`,
+      [actor.id, `[${input.audience}${input.categoryCode ? '/' + input.categoryCode : ''} · ${recipients.length} drivers] ${input.message.trim()}`],
+    );
+    return {
+      mode: 'send',
+      count: recipients.length,
+      recordedAt: new Date().toISOString(),
+    };
+  }
+
   async dispatchQueue(actor: Actor) {
     this.requireRole(actor, 'dispatcher');
     await this.expireSearches();

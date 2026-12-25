@@ -11,9 +11,9 @@ export type Role = 'rider' | 'driver' | 'dispatcher';
 export type StaffScope='admin'|'dispatch'|'finance'|'support'|'verification';
 export type Actor = { id: string; role: Role; scope?:StaffScope };
 const scopedRoutes:Record<Exclude<StaffScope,'admin'>,RegExp> = {
- dispatch:/^\/v1\/admin\/(?:trips(?:\/[^/]+\/(?:offers|sharing))?|drivers|matching|schedules|pickup-policy|concurrent-rides)$/,
+ dispatch:/^\/v1\/admin\/(?:trips(?:\/[^/]+\/(?:offers|sharing))?|drivers|broadcast|matching|schedules|pickup-policy|concurrent-rides)$/,
  finance:/^\/v1\/admin\/finance$/,
- support:/^\/v1\/admin\/(?:feedback|support|safety|privacy)$/,
+ support:/^\/v1\/admin\/(?:feedback|support|safety|privacy|riders)$/,
  verification:/^\/v1\/admin\/verifications(?:\/[^/]+\/(?:licence|registration|insurance))?$/,
 };
 export type ActorRequest = { actor: Actor; headers: { authorization?: string } };

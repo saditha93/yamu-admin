@@ -1,0 +1,172 @@
+import { useEffect, useState } from 'react';
+
+type RiderRow = {
+  id: string;
+  displayName: string;
+  enabled: boolean;
+  totalRides: number;
+  completedRides: number;
+  cancelledRides: number;
+  spendMinor: string;
+  lastRideAt: string | null;
+};
+
+type Request = <T>(path: string, body?: object) => Promise<T>;
+
+const currency = new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', maximumFractionDigits: 2 });
+const when = new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short' });
+
+export function Riders({ request, canManage }: { request: Request; canManage: boolean }) {
+  const [rows, setRows] = useState<RiderRow[]>();
+  const [filter, setFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [query, setQuery] = useState('');
+  const [editingId, setEditingId] = useState<string>();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function load() {
+    setBusy(true);
+    setError('');
+    try {
+      setRows(await request<RiderRow[]>('admin/riders'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load riders.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function toggleStatus(rider: RiderRow) {
+    if (reason.trim().length < 3) return;
+    setBusy(true);
+    setError('');
+    try {
+      await request(`admin/riders/${rider.id}/status`, { enabled: !rider.enabled, reason: reason.trim() });
+      setEditingId(undefined);
+      setReason('');
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update rider status.');
+      setBusy(false);
+    }
+  }
+
+  const needle = query.trim().toLowerCase();
+  const shown = (rows ?? []).filter(r => {
+    if (filter === 'active' && !r.enabled) return false;
+    if (filter === 'suspended' && r.enabled) return false;
+    return !needle || r.displayName.toLowerCase().includes(needle) || r.id.toLowerCase().includes(needle);
+  });
+
+  const activeCount = (rows ?? []).filter(r => r.enabled).length;
+  const suspendedCount = (rows ?? []).filter(r => !r.enabled).length;
+
+  return (
+    <section className="surface matching" aria-label="Riders directory">
+      <div className="panel-head">
+        <div>
+          <h2>Riders CRM</h2>
+          <small className="queue-subtotal">
+            {rows ? `${rows.length} riders · ${activeCount} active · ${suspendedCount} suspended` : 'Loading directory…'}
+          </small>
+        </div>
+        <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>
+          {busy ? 'Refreshing…' : 'Refresh'}
+        </button>
+      </div>
+
+      <div className="audit-controls">
+        <div className="filters" role="group" aria-label="Filter riders by status">
+          {(['all', 'active', 'suspended'] as const).map(state => (
+            <button key={state} type="button" aria-pressed={filter === state} onClick={() => setFilter(state)}>
+              {state === 'all' ? 'All' : state.charAt(0).toUpperCase() + state.slice(1)}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          value={query}
+          placeholder="Search rider name or ID"
+          onChange={e => setQuery(e.target.value)}
+        />
+      </div>
+
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+
+      {!rows && !error ? (
+        <p className="empty">Loading riders…</p>
+      ) : !shown.length ? (
+        <p className="empty">No riders match this filter.</p>
+      ) : (
+        <ul className="audit-list">
+          {shown.map(rider => (
+            <li key={rider.id} className="rider-crm-row">
+              <div className="rider-crm-main">
+                <span className="verification-avatar" aria-hidden="true">
+                  {rider.displayName
+                    .trim()
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map(w => w[0])
+                    .join('')
+                    .toUpperCase() || 'R'}
+                </span>
+                <div className="rider-crm-identity">
+                  <strong>{rider.displayName}</strong>
+                  <small>
+                    {rider.completedRides} completed · {rider.cancelledRides} cancelled ·{' '}
+                    {currency.format(Number(rider.spendMinor) / 100)}
+                    {rider.lastRideAt ? ` · Last active ${when.format(new Date(rider.lastRideAt))}` : ' · No rides yet'}
+                  </small>
+                </div>
+                <span className={'status ' + (rider.enabled ? 'completed' : 'cancelled')}>
+                  {rider.enabled ? 'Active' : 'Suspended'}
+                </span>
+                {canManage && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditingId(editingId === rider.id ? undefined : rider.id);
+                      setReason('');
+                    }}
+                  >
+                    {editingId === rider.id ? 'Cancel' : rider.enabled ? 'Suspend' : 'Restore'}
+                  </button>
+                )}
+              </div>
+              {editingId === rider.id && (
+                <div className="rider-crm-action">
+                  <input
+                    value={reason}
+                    placeholder={rider.enabled ? 'Reason for suspending rider (min 3 chars)' : 'Reason for restoring rider'}
+                    maxLength={200}
+                    onChange={e => setReason(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || reason.trim().length < 3}
+                    onClick={() => void toggleStatus(rider)}
+                  >
+                    Confirm {rider.enabled ? 'suspend' : 'restore'}
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
