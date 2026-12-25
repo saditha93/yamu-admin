@@ -1,0 +1,63 @@
+name: Yamu Admin & API CI
+
+on:
+  push:
+    branches: [staging, main]
+  pull_request:
+    branches: [staging, main]
+
+jobs:
+  api-tests:
+    name: API Build & Integration Tests (Postgres 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: yamu_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/api/package-lock.json
+      - name: Install API dependencies
+        working-directory: services/api
+        run: npm ci
+      - name: Run API test suite
+        working-directory: services/api
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/yamu_test
+        run: npm test
+
+  console-smoke:
+    name: Admin Console Build & Responsive Smoke (1440px & 390px)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/console/package-lock.json
+      - name: Install Console dependencies
+        working-directory: apps/console
+        run: npm ci
+      - name: Build Admin Console
+        working-directory: apps/console
+        run: npm run build
+      - name: Run Playwright responsive smoke test
+        working-directory: apps/console
+        run: |
+          npx playwright install chromium
+          npm run test:smoke
