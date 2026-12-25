@@ -24,7 +24,7 @@ import './heritage.css';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; tipMinor?: number; paymentMethod?: 'cash' | 'lankaqr' | 'card' | 'wallet'; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; tipMinor?: number; paymentMethod?: 'cash' | 'lankaqr' | 'card' | 'wallet'; paymentStatus?: 'pending' | 'paid' | 'failed' | 'refunded'; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = FleetDriver;
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -769,7 +769,16 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           </div>
           {selected && <div className="details">
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
-            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>{(selected.paymentMethod??'cash').toUpperCase()} fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}{!!selected.tipMinor&&` (+ ${currency.format(selected.tipMinor / 100)} tip)`}</dd></div></dl>
+            <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>{(selected.paymentMethod??'cash').toUpperCase()} fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}{!!selected.tipMinor&&` (+ ${currency.format(selected.tipMinor / 100)} tip)`}{selected.paymentStatus&&` · ${selected.paymentStatus.toUpperCase()}`}</dd></div></dl>
+            {selected.paymentMethod==='card'&&selected.paymentStatus==='paid'&&<button type="button" className="secondary" disabled={sending} onClick={async()=>{
+              setSending(true); setFeedback(undefined);
+              try {
+                await call(auth,`admin/payments/trips/${selected.id}/refund`,{});
+                setFeedback({tripId:selected.id,message:'Stripe card payment refunded.'});
+                setRefresh(value=>value+1);
+              } catch (e) { setFeedback({tripId:selected.id,message:e instanceof Error?e.message:'Could not refund card payment.'}); }
+              finally { setSending(false); }
+            }}>Refund Stripe card payment</button>}
             {!!selected.discountMinor&&<p>Original {currency.format((selected.originalFareMinor??selected.fareMinor)/100)} · Discount {currency.format(selected.discountMinor/100)}</p>}
             {selected.cancellationReason && <p>Cancellation reason · {selected.cancellationReason}</p>}
             {declined.length > 0 && <p>Declined · {declined.map(d => d.name).join(', ')}</p>}

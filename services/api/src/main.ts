@@ -1,4 +1,5 @@
 import { StaffController } from './staff.js';
+import { PaymentsController, StripeWebhookController } from './payments.js';
 import { PrivacyController } from './privacy.js';
 import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
@@ -307,7 +308,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [StaffController, PaymentsController, StripeWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
@@ -317,7 +318,7 @@ async function bootstrap() {
       (deployment === 'preview' && environment !== 'staging')) {
     throw new Error('APP_ENV must match the Vercel deployment environment.');
   }
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false, rawBody: true });
   app.useBodyParser('json', {limit:'3mb'});
   app.getHttpAdapter().getInstance().disable('x-powered-by');
   app.enableShutdownHooks();

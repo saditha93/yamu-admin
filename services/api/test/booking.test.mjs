@@ -40,7 +40,7 @@ async function makeQuote(actor) {
 
 before(async () => {
   await db.connect();
-  await db.query('CREATE SCHEMA auth; CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, phone_confirmed_at timestamptz, email text, email_confirmed_at timestamptz)');
+  await db.query('CREATE SCHEMA IF NOT EXISTS auth; CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, phone text, phone_confirmed_at timestamptz, email text, email_confirmed_at timestamptz)');
 
   execFileSync(process.execPath, ['scripts/migrate.mjs'], { env: { ...process.env, DATABASE_URL: database, MIGRATION_DATABASE_URL: database } });
   const tokenPort = await new Promise(resolve => auth.listen(0, '127.0.0.1', () => resolve(auth.address().port)));

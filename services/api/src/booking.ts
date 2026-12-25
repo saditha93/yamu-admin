@@ -1,4 +1,5 @@
 import {countRequest} from './request-limit.js';
+import { stripeCardEnabled } from './payments.js';
 import {discount} from './promotions.js';
 import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
@@ -23,7 +24,7 @@ type Trip = {
   map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
-  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number; payment_method?: 'cash' | 'lankaqr' | 'card' | 'wallet';
+  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number; payment_method?: 'cash' | 'lankaqr' | 'card' | 'wallet'; payment_status?: 'pending' | 'paid' | 'failed' | 'refunded' | null;
 };
 type Offer = { declined_at: Date | null; id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
 // Haversine distance key for both booking-time and presence-triggered matching.
@@ -45,13 +46,14 @@ const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() 
 const scheduleWindow = `(SELECT json_build_object('leadMinutes',lead_minutes,'horizonDays',horizon_days,
   'serverTime',clock_timestamp()) FROM yamu.service_routes r WHERE r.id=quotes.route_id AND r.enabled
   AND r.auto_offer AND r.schedule_enabled) AS schedule`;
-const tripSelect = `SELECT t.*,q.discount_minor,q.promotion_code,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, (coalesce(rev.fare_minor,q.fare_minor)+t.waiting_minor) AS fare_minor, c.recorded_at AS cash_recorded_at,
+const tripSelect = `SELECT t.*,q.discount_minor,q.promotion_code,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, (coalesce(rev.fare_minor,q.fare_minor)+t.waiting_minor) AS fare_minor, c.recorded_at AS cash_recorded_at, tp.status AS payment_status,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
   LEFT JOIN yamu.route_revisions rev ON rev.id=t.route_revision_id
   LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
   LEFT JOIN yamu.cash_receipts c ON c.trip_id = t.id
+  LEFT JOIN yamu.trip_payments tp ON tp.trip_id = t.id
   LEFT JOIN yamu.trip_locations l ON l.trip_id = t.id
     AND t.status IN ('assigned','arrived','in_progress')
     AND l.captured_at > now() - interval '30 seconds'`;
@@ -102,6 +104,7 @@ export class Booking {
       cashRecordedAt: trip.cash_recorded_at,
       tipMinor: trip.tip_minor ?? 0,
       paymentMethod: trip.payment_method ?? 'cash',
+      ...(trip.payment_status ? { paymentStatus: trip.payment_status } : {}),
       ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
         ? { pickupPin: this.pickupPin(trip) } : {}),
     };
@@ -294,8 +297,11 @@ export class Booking {
 
   async book(actor: Actor, quoteId: string, guestName?: string, additionalRide=false,acceptedDiscount?:number,paymentMethod:'cash'|'lankaqr'|'card'|'wallet'='cash') {
     this.requireRole(actor, 'rider');
-    if (paymentMethod !== 'cash') {
-      throw new ConflictException('Digital checkout (LankaQR, Card, Wallet) activates once merchant settlement is configured. Use Cash for now.');
+    if (paymentMethod === 'card' && !stripeCardEnabled()) {
+      throw new ConflictException('Stripe card payments are not configured yet. Use Cash for now.');
+    }
+    if (paymentMethod !== 'cash' && paymentMethod !== 'card') {
+      throw new ConflictException('Digital checkout (LankaQR, Wallet) activates once merchant settlement is configured. Use Cash or Card.');
     }
     await this.expireSearches(actor.id);
     try {
