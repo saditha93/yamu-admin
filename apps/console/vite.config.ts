@@ -12,9 +12,20 @@ export default defineConfig(({ mode }) => {
       throw new Error('Configure this Vercel environment with its matching API and Supabase project.');
     }
   }
-  if (env.VITE_APP_ENV !== 'staging' || env.VITE_API_URL !== 'https://api-staging.yamu.taxi') return { server: { host: '127.0.0.1' } };
+  const build = {
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (id.includes('node_modules/@supabase')) return 'supabase';
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react-vendor';
+        },
+      },
+    },
+  };
+  if (env.VITE_APP_ENV !== 'staging' || env.VITE_API_URL !== 'https://api-staging.yamu.taxi') return { build, server: { host: '127.0.0.1' } };
 
   return {
+    build,
     server: {
       host: '127.0.0.1',
       proxy: {
