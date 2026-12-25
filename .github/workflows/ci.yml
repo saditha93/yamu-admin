@@ -43,6 +43,7 @@ jobs:
   console-smoke:
     name: Admin Console Build & Responsive Smoke (1440px & 390px)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,5 +60,5 @@ jobs:
       - name: Run Playwright responsive smoke test
         working-directory: apps/console
         run: |
-          npx playwright install chromium
+          npx playwright install --with-deps chromium
           npm run test:smoke

@@ -70,5 +70,6 @@ try {
   }
 } finally {
   await browser.close();
-  if (server) server.kill('SIGTERM');
+  if (server) server.kill('SIGKILL');
 }
+process.exit(0);
