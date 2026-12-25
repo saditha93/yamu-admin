@@ -405,6 +405,8 @@ export class Booking {
     const drivers = (await this.db.pool.query(
       `SELECT a.id AS "driverId", a.display_name AS "driverName",
           COALESCE(dc.plate, '') AS plate,
+          (SELECT c.brand || ' •••• ' || c.last4 || CASE WHEN c.bank_name <> '' THEN ' · ' || c.bank_name ELSE '' END
+           FROM yamu.saved_cards c WHERE c.account_id = a.id ORDER BY c.is_default DESC, c.created_at DESC LIMIT 1) AS "payoutCard",
           COALESCE(e.online_trips, 0)::int AS "onlineTrips",
           COALESCE(e.gross_minor, 0)::bigint::text AS "grossMinor",
           COALESCE(p.paid_minor, 0)::bigint::text AS "paidMinor",

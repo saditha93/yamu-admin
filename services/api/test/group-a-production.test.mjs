@@ -230,3 +230,29 @@ test('Driver Profile & Vehicle Photos: upload, Driver read, Rider trip read & Ad
   assert.equal(riderView.status, 200);
   assert.ok(riderView.body.profilePhoto && riderView.body.vehiclePhoto);
 });
+
+test('Saved Payment & Commission Cards: Rider saves card, Driver registers payout card & Admin sees it in Payouts', async () => {
+  const rSave = await call('POST', '/v1/cards', riderId, {
+    brand: 'Visa', last4: '4242', expMonth: 12, expYear: 2028, holderName: 'Wallet Rider',
+  });
+  assert.equal(rSave.status, 200);
+  assert.equal(rSave.body.length, 1);
+  assert.equal(rSave.body[0].last4, '4242');
+
+  const dSave = await call('POST', '/v1/cards', driverId, {
+    brand: 'Mastercard', last4: '5555', expMonth: 8, expYear: 2029,
+    holderName: 'Payout Driver', bankName: 'Sampath', purpose: 'commission_payout',
+  });
+  assert.equal(dSave.status, 200);
+  assert.equal(dSave.body[0].purpose, 'commission_payout');
+  assert.equal(dSave.body[0].bankName, 'Sampath');
+
+  const payouts = await call('GET', '/v1/admin/payouts', dispatcherId, undefined, 'aal2');
+  assert.equal(payouts.status, 200);
+  const drv = payouts.body.drivers.find(d => d.driverId === driverId);
+  assert.equal(drv.payoutCard, 'Mastercard •••• 5555 · Sampath');
+
+  const removed = await call('POST', `/v1/cards/${rSave.body[0].id}/remove`, riderId, {});
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.length, 0);
+});

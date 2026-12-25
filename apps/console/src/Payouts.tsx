@@ -4,6 +4,7 @@ type DriverPayable = {
   driverId: string;
   driverName: string;
   plate: string;
+  payoutCard?: string | null;
   onlineTrips: number;
   grossMinor: string;
   paidMinor: string;
@@ -108,6 +109,7 @@ export function Payouts({ request }: { request: <T>(path: string, body?: object)
                   <div>
                     <h3>{d.driverName} {d.plate ? `· ${d.plate}` : ''}</h3>
                     <p>
+                      {d.payoutCard ? `Registered card: ${d.payoutCard} · ` : 'No payout card registered · '}
                       {d.onlineTrips} online rides · Gross {money(Number(d.grossMinor))} · Paid {money(Number(d.paidMinor))} ·{' '}
                       <strong>Payable {money(payable)}</strong>
                     </p>

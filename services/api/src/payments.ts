@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
-  BadRequestException, ConflictException, Controller, ForbiddenException, Get,
+  BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get,
   Header, Headers, HttpCode, NotFoundException, Param, Post, Query, Req, Res, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -171,6 +171,104 @@ export function verifyStripeSignature(rawBody: Buffer | undefined, signatureHead
 @UseGuards(AccountGuard)
 export class PaymentsController {
   constructor(private readonly db: Database) {}
+
+  @Get('cards')
+  @Header('Cache-Control', 'private, no-store')
+  async listCards(@Req() { actor }: ActorRequest) {
+    if (actor.role !== 'rider' && actor.role !== 'driver') throw new ForbiddenException();
+    return (await this.db.pool.query(
+      `SELECT id, purpose, brand, last4, exp_month AS "expMonth", exp_year AS "expYear",
+              holder_name AS "holderName", bank_name AS "bankName", is_default AS "isDefault", created_at AS "createdAt"
+       FROM yamu.saved_cards
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at DESC LIMIT 10`,
+      [actor.id],
+    )).rows;
+  }
+
+  @Post('cards')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async saveCard(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    if (actor.role !== 'rider' && actor.role !== 'driver') throw new ForbiddenException();
+    const parsed = z.strictObject({
+      brand: z.enum(['Visa', 'Mastercard', 'Amex', 'Card']),
+      last4: z.string().regex(/^[0-9]{4}$/),
+      expMonth: z.int().min(1).max(12),
+      expYear: z.int().min(2025).max(2060),
+      holderName: z.string().trim().min(2).max(80),
+      bankName: z.string().trim().max(80).optional(),
+      purpose: z.enum(['payment', 'commission_payout']).optional(),
+      setDefault: z.boolean().optional(),
+    }).safeParse(body);
+    if (!parsed.success) throw new BadRequestException('Check the card details and try again.');
+    const input = parsed.data;
+    const purpose = actor.role === 'driver' ? (input.purpose ?? 'commission_payout') : 'payment';
+    return this.db.transaction(async client => {
+      const existing = (await client.query<{ c: number }>('SELECT count(*)::int AS c FROM yamu.saved_cards WHERE account_id = $1', [actor.id])).rows[0].c;
+      if (existing >= 5) throw new ConflictException('You can save up to 5 cards. Remove one before adding another.');
+      const makeDefault = input.setDefault ?? true;
+      if (makeDefault) {
+        await client.query('UPDATE yamu.saved_cards SET is_default = false WHERE account_id = $1', [actor.id]);
+      }
+      await client.query(
+        `INSERT INTO yamu.saved_cards (account_id, role, purpose, brand, last4, exp_month, exp_year, holder_name, bank_name, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [actor.id, actor.role, purpose, input.brand, input.last4, input.expMonth, input.expYear, input.holderName, input.bankName ?? '', makeDefault],
+      );
+      return (await client.query(
+        `SELECT id, purpose, brand, last4, exp_month AS "expMonth", exp_year AS "expYear",
+                holder_name AS "holderName", bank_name AS "bankName", is_default AS "isDefault", created_at AS "createdAt"
+         FROM yamu.saved_cards WHERE account_id = $1 ORDER BY is_default DESC, created_at DESC LIMIT 10`,
+        [actor.id],
+      )).rows;
+    });
+  }
+
+  @Post('cards/:id/default')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async setDefaultCard(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
+    if (actor.role !== 'rider' && actor.role !== 'driver') throw new ForbiddenException();
+    const id = z.uuid().safeParse(rawId);
+    if (!id.success) throw new BadRequestException('Invalid card id.');
+    return this.db.transaction(async client => {
+      const own = await client.query('SELECT 1 FROM yamu.saved_cards WHERE id = $1 AND account_id = $2', [id.data, actor.id]);
+      if (!own.rowCount) throw new NotFoundException('Card not found.');
+      await client.query('UPDATE yamu.saved_cards SET is_default = (id = $2) WHERE account_id = $1', [actor.id, id.data]);
+      return (await client.query(
+        `SELECT id, purpose, brand, last4, exp_month AS "expMonth", exp_year AS "expYear",
+                holder_name AS "holderName", bank_name AS "bankName", is_default AS "isDefault", created_at AS "createdAt"
+         FROM yamu.saved_cards WHERE account_id = $1 ORDER BY is_default DESC, created_at DESC LIMIT 10`,
+        [actor.id],
+      )).rows;
+    });
+  }
+
+  @Post('cards/:id/remove')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async removeCard(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
+    if (actor.role !== 'rider' && actor.role !== 'driver') throw new ForbiddenException();
+    const id = z.uuid().safeParse(rawId);
+    if (!id.success) throw new BadRequestException('Invalid card id.');
+    return this.db.transaction(async client => {
+      await client.query('DELETE FROM yamu.saved_cards WHERE id = $1 AND account_id = $2', [id.data, actor.id]);
+      const left = (await client.query<{ id: string; isDefault: boolean }>(
+        `SELECT id, is_default AS "isDefault" FROM yamu.saved_cards WHERE account_id = $1 ORDER BY created_at DESC`,
+        [actor.id],
+      )).rows;
+      if (left.length > 0 && !left.some(c => c.isDefault)) {
+        await client.query('UPDATE yamu.saved_cards SET is_default = true WHERE id = $1', [left[0].id]);
+      }
+      return (await client.query(
+        `SELECT id, purpose, brand, last4, exp_month AS "expMonth", exp_year AS "expYear",
+                holder_name AS "holderName", bank_name AS "bankName", is_default AS "isDefault", created_at AS "createdAt"
+         FROM yamu.saved_cards WHERE account_id = $1 ORDER BY is_default DESC, created_at DESC LIMIT 10`,
+        [actor.id],
+      )).rows;
+    });
+  }
 
   @Get('payments/config')
   @Header('Cache-Control', 'no-store')
