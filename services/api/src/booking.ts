@@ -576,13 +576,58 @@ export class Booking {
   async drivers(actor: Actor) {
     this.requireRole(actor, 'dispatcher');
     return (await this.db.pool.query(
-      `SELECT a.id, a.display_name AS "displayName",(SELECT category_code FROM yamu.driver_checks WHERE driver_id=a.id) AS "categoryCode",
+      `SELECT a.id, a.display_name AS "displayName",
+          dc.category_code AS "categoryCode", dc.vehicle, dc.plate,
           NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id
             AND t.status IN ('assigned','arrived','in_progress')) AND
           (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=a.id) OR
             EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds')) AS available,
-          EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS online
-        FROM yamu.accounts a WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
+          EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS online,
+          p.latitude, p.longitude, p.captured_at AS "capturedAt"
+        FROM yamu.accounts a
+        LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
+        LEFT JOIN yamu.driver_presence p ON p.driver_id = a.id AND p.captured_at > clock_timestamp() - interval '60 seconds'
+        WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
+    )).rows;
+  }
+
+  async auditLog(actor: Actor) {
+    this.requireRole(actor, 'dispatcher');
+    return (await this.db.pool.query(
+      `SELECT * FROM (
+        SELECT e.id, 'staff' AS category, e.action, e.detail AS summary,
+          COALESCE(act.display_name, 'Staff') AS "actorName",
+          COALESCE(tgt.display_name, '') AS "targetName",
+          e.created_at AS "recordedAt"
+        FROM yamu.staff_access_events e
+        LEFT JOIN yamu.accounts act ON act.id = e.actor_id
+        LEFT JOIN yamu.accounts tgt ON tgt.id = e.target_id
+        UNION ALL
+        SELECT e.id, 'verification' AS category, e.action, COALESCE(e.reason, 'Driver verification updated') AS summary,
+          COALESCE(act.display_name, 'Staff') AS "actorName",
+          COALESCE(drv.display_name, '') AS "targetName",
+          e.recorded_at AS "recordedAt"
+        FROM yamu.driver_check_events e
+        LEFT JOIN yamu.accounts act ON act.id = e.actor_id
+        LEFT JOIN yamu.accounts drv ON drv.id = e.driver_id
+        UNION ALL
+        SELECT e.id, 'finance' AS category, e.kind AS action,
+          e.reference || ' (' || (e.amount_minor / 100.0)::numeric(12,2)::text || ' LKR)' AS summary,
+          COALESCE(act.display_name, 'Staff') AS "actorName",
+          COALESCE(drv.display_name, '') AS "targetName",
+          e.created_at AS "recordedAt"
+        FROM yamu.finance_events e
+        LEFT JOIN yamu.accounts act ON act.id = e.actor_id
+        LEFT JOIN yamu.accounts drv ON drv.id = e.driver_id
+        UNION ALL
+        SELECT e.id, 'policy' AS category, 'pickup_policy' AS action,
+          COALESCE(e.details->>'reason', e.details->>'action', 'Pickup policy update') AS summary,
+          COALESCE(act.display_name, 'Staff') AS "actorName",
+          COALESCE(e.trip_id::text, '') AS "targetName",
+          e.created_at AS "recordedAt"
+        FROM yamu.pickup_audit e
+        LEFT JOIN yamu.accounts act ON act.id = e.actor_id
+      ) events ORDER BY "recordedAt" DESC LIMIT 100`,
     )).rows;
   }
 

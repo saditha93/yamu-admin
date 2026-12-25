@@ -1,3 +1,5 @@
+import { FleetMap, type FleetDriver } from './FleetMap';
+import { AuditLog } from './AuditLog';
 import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
@@ -21,7 +23,7 @@ import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
 type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
-type Driver = { categoryCode?:string; id: string; displayName: string; available: boolean; online?:boolean };
+type Driver = FleetDriver;
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
   in_progress: 'On trip', completed: 'Completed', cancelled: 'Cancelled',
@@ -424,7 +426,7 @@ function CancellationFee({trip,waive}:{trip:Trip;waive:(reason:string)=>Promise<
   </section>;
 }
 
-const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff','security'] as const;
+const dispatchPages=['overview','analytics','rides','drivers','scheduled','pricing','finance','policies','safety','staff','audit','security'] as const;
 type DispatchPage=typeof dispatchPages[number];
 const dispatchTitles:Record<DispatchPage,string>={
   overview:'Overview',
@@ -437,6 +439,7 @@ const dispatchTitles:Record<DispatchPage,string>={
   policies:'Zones, Surge & Rules',
   safety:'Safety, SOS & Support',
   staff:'Staff access',
+  audit:'Audit log',
   security:'Account security',
 };
 function dispatchPage():DispatchPage{
@@ -642,7 +645,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           {[
             {label:'Live operations',links:[['overview','Overview','dashboard'],['analytics','Analytics','chart'],['rides','Recent rides','route'],['scheduled','Schedules','calendar']]},
             {label:'Fleet and trust',links:[['drivers','Drivers & Verification','fileCheck'],['safety','Safety, SOS & Support','shield']]},
-            {label:'Staff',links:[['staff','Staff access','users'],['security','Account security','lock']]},
+            {label:'Staff',links:[['staff','Staff access','users'],['audit','Audit log','shield'],['security','Account security','lock']]},
             {label:'Pricing and policy',links:[['pricing','Pricing and promotions','cash'],['finance','Finance','chart'],['policies','Zones, Surge & Rules','settings']]},
           ].map(group=><div className="admin-nav-group" key={group.label}>
             <span className="admin-nav-label">{group.label}</span>
@@ -688,6 +691,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           </div>);
         })()}
       </dl>
+        {data&&<FleetMap drivers={data.drivers} trips={trips}/>}
         {data&&<RideTrends trips={trips}/>}
         <section className="surface overview-recent">
           <div className="panel-head"><h2>Recent dispatch activity</h2><a className="summary-link" href="#rides">View all <Glyph name="route"/></a></div>
@@ -794,6 +798,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       {section==='drivers'&&scope==='verification'&&<Verification request={(path,body)=>call(auth,path,body)} onChange={()=>{}} embedded/>}
       {section==='security'&&<BackupAuthenticator auth={auth}/>}
       {section==='staff'&&scope==='admin'&&<Staff request={(path,body)=>call(auth,path,body)}/>}
+      {section==='audit'&&scope==='admin'&&<AuditLog request={(path,body)=>call(auth,path,body)}/>}
       {section==='drivers'&&scope==='admin'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="driver-views" label="Driver views" tabs={[
           {label:'Availability',icon:'car',content:<div className="surface matching">

@@ -186,6 +186,10 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   drivers(@Req() { actor }: ActorRequest) { return this.booking.drivers(actor); }
 
+  @Get('admin/audit')
+  @Header('Cache-Control', 'no-store')
+  audit(@Req() { actor }: ActorRequest) { return this.booking.auditLog(actor); }
+
   @Post('admin/trips/:id/offers')
   @HttpCode(200)
   offer(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
