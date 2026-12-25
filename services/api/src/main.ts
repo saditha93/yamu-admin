@@ -153,6 +153,35 @@ class BookingController {
     }), body));
   }
 
+  @Get('config/public')
+  @Header('Cache-Control', 'no-store')
+  publicConfig() {
+    return this.booking.platformSettings();
+  }
+
+  @Get('admin/settings')
+  @Header('Cache-Control', 'no-store')
+  adminSettings(@Req() { actor }: ActorRequest) {
+    return this.booking.platformSettings(actor);
+  }
+
+  @Post('admin/settings')
+  @HttpCode(200)
+  saveAdminSettings(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.platformSettings(actor, validate(z.strictObject({
+      dailyQuestTargetRides: z.int().min(1).max(50).optional(),
+      dailyQuestBonusLkr: z.int().min(0).max(50000).optional(),
+      docExpiryWarningDays: z.int().min(1).max(180).optional(),
+      tipPresetsLkr: z.array(z.int().min(50).max(10000)).min(1).max(5).optional(),
+      nearbyRadiusKm: z.int().min(1).max(50).optional(),
+      freeMapsFallbackEnabled: z.boolean().optional(),
+      paypalLkrPerUsdOverride: z.number().min(0).max(1000).optional(),
+      supportPhone: z.string().trim().max(40).optional(),
+      supportEmail: z.string().trim().max(100).optional(),
+      announcementBanner: z.string().trim().max(240).optional(),
+    }), body));
+  }
+
   @Post('quotes')
   quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const input=validate(z.strictObject({routeId:z.uuid(),compare:z.literal(true).optional(),categoryCode:categoryCode.optional()}),body);

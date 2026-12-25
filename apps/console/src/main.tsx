@@ -2,6 +2,7 @@ import { FleetMap, type FleetDriver } from './FleetMap';
 import { AuditLog } from './AuditLog';
 import { Riders } from './Riders';
 import { Broadcast } from './Broadcast';
+import { PlatformSettings } from './PlatformSettings';
 import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
@@ -907,6 +908,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       </section>}
       {section==='policies'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="policy-views" label="Dispatch policy views" tabs={[
+          {label:'Platform settings',icon:'settings',content:<PlatformSettings request={(path,body)=>call(auth,path,body)}/>},
           {label:'Driver offers',icon:'zap',content:<Matching auth={auth}/>},
           {label:'Waiting and cancellation',icon:'clock',content:<PickupPolicy request={(path,body)=>call(auth,path,body)}/>},
           {label:'Simultaneous rides',icon:'route',content:<ConcurrentRides request={(path,body)=>call(auth,path,body)} select={id=>{

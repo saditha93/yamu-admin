@@ -255,6 +255,43 @@ export class Booking {
     )).rows;
   }
 
+  async platformSettings(actor?: Actor, update?: Record<string, unknown>) {
+    if (actor && update) {
+      this.requireRole(actor, 'dispatcher');
+      const existing = (await this.db.pool.query<{ config: Record<string, unknown> }>(
+        'SELECT config FROM yamu.platform_settings WHERE id = 1',
+      )).rows[0]?.config ?? {};
+      const merged = { ...existing, ...update };
+      await this.db.pool.query(
+        `INSERT INTO yamu.platform_settings (id, config, updated_by, updated_at)
+         VALUES (1, $1::jsonb, $2, clock_timestamp())
+         ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, updated_by = EXCLUDED.updated_by, updated_at = clock_timestamp()`,
+        [JSON.stringify(merged), actor.id],
+      );
+      await this.db.pool.query(
+        `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $1, 'platform_settings_updated', $2)`,
+        [actor.id, `Updated platform settings (${Object.keys(update).join(', ')})`],
+      );
+      return merged;
+    }
+    if (actor) this.requireRole(actor, 'dispatcher');
+    const row = (await this.db.pool.query<{ config: Record<string, unknown> }>(
+      'SELECT config FROM yamu.platform_settings WHERE id = 1',
+    )).rows[0];
+    return row?.config ?? {
+      dailyQuestTargetRides: 5,
+      dailyQuestBonusLkr: 500,
+      docExpiryWarningDays: 30,
+      tipPresetsLkr: [100, 200, 500],
+      nearbyRadiusKm: 8,
+      freeMapsFallbackEnabled: true,
+      paypalLkrPerUsdOverride: 0,
+      supportPhone: '+94 11 200 9268',
+      supportEmail: 'support@yamu.taxi',
+      announcementBanner: '',
+    };
+  }
+
   async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean; surgePercent?:number }) {
     this.requireRole(actor, 'dispatcher');
     if (settings) {

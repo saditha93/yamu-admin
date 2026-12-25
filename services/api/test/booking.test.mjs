@@ -1465,4 +1465,16 @@ test('admin can create new pricing plans and custom RBAC roles with audit loggin
  });
  assert.equal(roles.status,200);
  assert.ok(roles.body.some(r=>r.code==='regional_lead'&&r.permissions.includes('pricing')));
+
+ assert.equal((await call('rider','/v1/admin/settings')).status,403);
+ const updatedSettings=await call('dispatcher','/v1/admin/settings',{
+  dailyQuestTargetRides:8,dailyQuestBonusLkr:750,docExpiryWarningDays:45,tipPresetsLkr:[150,300,600],
+  announcementBanner:'Sinhala & Tamil New Year surge active',
+ });
+ assert.equal(updatedSettings.status,200);
+ assert.equal(updatedSettings.body.dailyQuestTargetRides,8);
+ const pub=await call('rider','/v1/config/public');
+ assert.equal(pub.status,200);
+ assert.deepEqual(pub.body.tipPresetsLkr,[150,300,600]);
+ assert.equal(pub.body.docExpiryWarningDays,45);
 });
