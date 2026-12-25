@@ -34,14 +34,45 @@ export function stripeCardEnabled() {
   return activeCardProvider() !== null;
 }
 
-function lkrPerUsdRate() {
-  const parsed = Number(process.env.PAYPAL_LKR_PER_USD ?? 300);
-  return Number.isFinite(parsed) && parsed > 50 ? parsed : 300;
+const FX_TTL_MS = 6 * 60 * 60 * 1000;
+let fxCache: { rate: number; fetchedAt: number; source: 'live' | 'fallback' } | null = null;
+let fxInFlight: Promise<{ rate: number; source: 'live' | 'override' | 'fallback'; updatedAt: string | null }> | null = null;
+
+async function getLkrPerUsd(): Promise<{ rate: number; source: 'live' | 'override' | 'fallback'; updatedAt: string | null }> {
+  const manual = Number(process.env.PAYPAL_LKR_PER_USD);
+  if (process.env.PAYPAL_LKR_PER_USD?.trim() && Number.isFinite(manual) && manual >= 100 && manual <= 1000) {
+    return { rate: manual, source: 'override', updatedAt: null };
+  }
+  if (fxCache && Date.now() - fxCache.fetchedAt < FX_TTL_MS) {
+    return { rate: fxCache.rate, source: fxCache.source, updatedAt: new Date(fxCache.fetchedAt).toISOString() };
+  }
+  if (fxInFlight) return fxInFlight;
+  fxInFlight = (async () => {
+    const fxUrl = process.env.FX_RATE_URL?.trim() || 'https://open.er-api.com/v6/latest/USD';
+    try {
+      const response = await fetch(fxUrl, { signal: AbortSignal.timeout(4000) });
+      if (response.ok) {
+        const data = await response.json() as { rates?: { LKR?: number } };
+        const live = Number(data?.rates?.LKR);
+        if (Number.isFinite(live) && live >= 100 && live <= 1000) {
+          fxCache = { rate: Number(live.toFixed(2)), fetchedAt: Date.now(), source: 'live' };
+          return { rate: fxCache.rate, source: 'live' as const, updatedAt: new Date(fxCache.fetchedAt).toISOString() };
+        }
+      }
+    } catch {
+      // Fall back to last cached rate or safe default so checkout is never blocked.
+    }
+    if (fxCache) {
+      return { rate: fxCache.rate, source: 'fallback' as const, updatedAt: new Date(fxCache.fetchedAt).toISOString() };
+    }
+    return { rate: 300, source: 'fallback' as const, updatedAt: null };
+  })().finally(() => { fxInFlight = null; });
+  return fxInFlight;
 }
 
-function lkrMinorToUsd(amountMinor: number) {
+function lkrMinorToUsd(amountMinor: number, lkrPerUsd: number) {
   const lkr = amountMinor / 100;
-  const usd = Math.max(1, lkr / lkrPerUsdRate());
+  const usd = Math.max(1, lkr / lkrPerUsd);
   return usd.toFixed(2);
 }
 
@@ -132,13 +163,16 @@ export class PaymentsController {
 
   @Get('payments/config')
   @Header('Cache-Control', 'no-store')
-  config() {
+  async config() {
     const provider = activeCardProvider() ?? 'paypal';
+    const fx = await getLkrPerUsd();
     return {
       provider,
       currency: 'LKR',
       settlementCurrency: provider === 'paypal' ? 'USD' : 'LKR',
-      lkrPerUsd: lkrPerUsdRate(),
+      lkrPerUsd: fx.rate,
+      fxSource: fx.source,
+      fxUpdatedAt: fx.updatedAt,
       cardEnabled: activeCardProvider() !== null,
     };
   }
@@ -220,7 +254,8 @@ export class PaymentsController {
 
     if (provider === 'paypal') {
       const apiPublic = (process.env.PUBLIC_API_URL ?? 'https://api-staging.yamu.taxi').replace(/\/$/, '');
-      const usdValue = lkrMinorToUsd(amountMinor);
+      const fx = await getLkrPerUsd();
+      const usdValue = lkrMinorToUsd(amountMinor, fx.rate);
       const order = await paypalPost<{
         id: string; status: string; links?: { rel: string; href: string }[];
       }>(

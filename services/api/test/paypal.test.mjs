@@ -23,6 +23,10 @@ let orderCalls = 0;
 let captureCalls = 0;
 let refundCalls = 0;
 const mockPayPal = createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/fx/usd') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ rates: { LKR: 300 } }));
+    return;
+  }
   if (req.method === 'POST' && req.url === '/v1/oauth2/token') {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ access_token: 'pp_test_token' }));
     return;
@@ -119,7 +123,7 @@ before(async () => {
       PAYPAL_CLIENT_ID: 'pp_client_test',
       PAYPAL_CLIENT_SECRET: 'pp_secret_test',
       PAYPAL_WEBHOOK_ID: 'WH_TEST_1',
-      PAYPAL_LKR_PER_USD: '300',
+      FX_RATE_URL: `http://127.0.0.1:${ppPort}/fx/usd`,
       PAYPAL_API_BASE: `http://127.0.0.1:${ppPort}`,
       STRIPE_SECRET_KEY: '',
     },
@@ -147,6 +151,8 @@ test('PayPal Orders v2 checkout, LKR->USD conversion, return capture, webhook ch
   assert.equal(cfg.body.provider, 'paypal');
   assert.equal(cfg.body.cardEnabled, true);
   assert.equal(cfg.body.settlementCurrency, 'USD');
+  assert.equal(cfg.body.fxSource, 'live');
+  assert.equal(cfg.body.lkrPerUsd, 300);
 
   const quote = await call(riderToken, '/v1/quotes', { routeId });
   assert.equal(quote.status, 201);
