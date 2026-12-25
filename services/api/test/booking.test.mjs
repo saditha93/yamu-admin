@@ -71,7 +71,7 @@ before(async () => {
   });
   url = `http://127.0.0.1:${port}`;
   api = spawn(process.execPath, ['--import','./test/maps-fixture.mjs','dist/main.js'], { env: {
-    ...process.env, APP_ENV:'staging',GOOGLE_ROUTES_KEY:'fixture',GOOGLE_GEOCODING_KEY:'fixture',PORT: String(port), DATABASE_URL: database, SUPABASE_URL: issuer.replace('/auth/v1', ''),
+    ...process.env, APP_ENV:'staging',GOOGLE_ROUTES_KEY:'fixture',GOOGLE_GEOCODING_KEY:'fixture',FREE_MAPS_FALLBACK:'0',PORT: String(port), DATABASE_URL: database, SUPABASE_URL: issuer.replace('/auth/v1', ''),
     PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
   }, stdio: ['ignore', 'inherit', 'inherit'] });
   for (let i = 0; i < 40; i++) {
