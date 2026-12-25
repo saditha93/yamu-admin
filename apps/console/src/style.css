@@ -496,3 +496,12 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .finance-history-row small { display:block; color:var(--ink-secondary); }
 .finance-entry-form { background:var(--bg-surface-2); border-radius:12px; }
 @media(max-width:800px) { .finance-rate-grid,.finance-history { grid-template-columns:minmax(0,1fr); } .finance-breakdown { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.matching > .category-grid, .category-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-block:14px; align-items:start; }
+.category-card { border-top:4px solid var(--brand-accent); display:grid; gap:10px; margin:0; }
+.category-card-new { border-top-color:var(--border-strong); background:var(--bg-surface-2); }
+.category-card-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.category-pill { padding:3px 10px; border-radius:99px; font-size:.78rem; font-weight:750; background:var(--bg-surface-2); color:var(--ink-secondary); border:1px solid var(--border); }
+.category-pill.active { background:var(--brand-accent-soft); color:var(--brand-primary); border-color:var(--brand-accent); }
+.category-card-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; }
+@media(max-width:760px) { .matching > .category-grid, .category-grid { grid-template-columns:minmax(0,1fr); } }
