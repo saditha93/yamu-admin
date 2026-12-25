@@ -31,8 +31,11 @@ async function startPreview() {
 }
 
 const viewports = [
-  { name: 'desktop', width: 1440, height: 900 },
-  { name: 'mobile', width: 390, height: 844 },
+  { name: 'desktop-1440', width: 1440, height: 900 },
+  { name: 'tablet-768', width: 768, height: 1024 },
+  { name: 'mobile-390', width: 390, height: 844 },
+  { name: 'android-360', width: 360, height: 800 },
+  { name: 'compact-320', width: 320, height: 568 },
 ];
 
 await startPreview();
