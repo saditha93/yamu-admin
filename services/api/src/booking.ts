@@ -104,7 +104,7 @@ export class Booking {
       cashRecordedAt: trip.cash_recorded_at,
       tipMinor: trip.tip_minor ?? 0,
       paymentMethod: trip.payment_method ?? 'cash',
-      ...(trip.payment_status ? { paymentStatus: trip.payment_status } : {}),
+      ...(trip.payment_status ? { paymentStatus: trip.payment_status } : trip.payment_method === 'wallet' ? { paymentStatus: 'paid' as const } : {}),
       ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
         ? { pickupPin: this.pickupPin(trip) } : {}),
     };
@@ -218,16 +218,18 @@ export class Booking {
   async createPricingPlan(actor: Actor, plan: {
     pickup: string; dropoff: string; latitude: number; longitude: number;
     baseLkr: number; kmLkr: number; radiusKm: number; surgePercent?: number;
+    geofencePolygon?: [number, number][] | null;
   }) {
     this.requireRole(actor, 'dispatcher');
     const surge = plan.surgePercent ?? 100;
     const fareMinor = Math.max(10000, Math.round((plan.baseLkr + plan.kmLkr * 5) * 100));
     const created = await this.db.pool.query(
-      `INSERT INTO yamu.service_routes (pickup, dropoff, fare_minor, enabled, auto_offer, map_enabled, route_changes_enabled, pickup_lat, pickup_lon, base_lkr, km_lkr, radius_km, surge_percent)
-       VALUES ($1, $2, $3, true, true, true, true, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO yamu.service_routes (pickup, dropoff, fare_minor, enabled, auto_offer, map_enabled, route_changes_enabled, pickup_lat, pickup_lon, base_lkr, km_lkr, radius_km, surge_percent, geofence_polygon)
+       VALUES ($1, $2, $3, true, true, true, true, $4, $5, $6, $7, $8, $9, $10::jsonb)
        RETURNING id, pickup, dropoff, map_enabled AS enabled, route_changes_enabled AS "routeChangesEnabled",
-                 base_lkr AS "baseLkr", km_lkr AS "kmLkr", radius_km AS "radiusKm", surge_percent AS "surgePercent"`,
-      [plan.pickup, plan.dropoff, fareMinor, plan.latitude, plan.longitude, plan.baseLkr, plan.kmLkr, plan.radiusKm, surge],
+                 base_lkr AS "baseLkr", km_lkr AS "kmLkr", radius_km AS "radiusKm", surge_percent AS "surgePercent",
+                 geofence_polygon AS "geofencePolygon"`,
+      [plan.pickup, plan.dropoff, fareMinor, plan.latitude, plan.longitude, plan.baseLkr, plan.kmLkr, plan.radiusKm, surge, plan.geofencePolygon ? JSON.stringify(plan.geofencePolygon) : null],
     );
     await this.db.pool.query(
       `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $1, 'pricing_plan_created', $2)`,
@@ -294,14 +296,17 @@ export class Booking {
     };
   }
 
-  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean; surgePercent?:number }) {
+  async mapSettings(actor: Actor, settings?: Tariff & { routeId: string; enabled: boolean; routeChangesEnabled?:boolean; surgePercent?:number; geofencePolygon?: [number, number][] | null }) {
     this.requireRole(actor, 'dispatcher');
     if (settings) {
       const surge = settings.surgePercent ?? 100;
+      const hasPoly = settings.geofencePolygon !== undefined;
+      const polyJson = hasPoly ? (settings.geofencePolygon ? JSON.stringify(settings.geofencePolygon) : null) : null;
       const result = await this.db.pool.query(
-        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5,route_changes_enabled=coalesce($6,route_changes_enabled),surge_percent=$7
+        `UPDATE yamu.service_routes SET map_enabled=$2,base_lkr=$3,km_lkr=$4,radius_km=$5,route_changes_enabled=coalesce($6,route_changes_enabled),surge_percent=$7,
+          geofence_polygon = CASE WHEN $8 THEN $9::jsonb ELSE geofence_polygon END
          WHERE id=$1 AND enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL`,
-        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm,settings.routeChangesEnabled??null,surge]);
+        [settings.routeId,settings.enabled,settings.baseLkr,settings.kmLkr,settings.radiusKm,settings.routeChangesEnabled??null,surge,hasPoly,polyJson]);
       if (!result.rowCount) throw new ConflictException('Configure the service area center first.');
       if (settings.surgePercent !== undefined) {
         await this.db.pool.query(
@@ -311,9 +316,144 @@ export class Booking {
       }
     }
     return (await this.db.pool.query(
-      `SELECT id,pickup,dropoff,map_enabled AS enabled,route_changes_enabled AS "routeChangesEnabled",base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm",surge_percent AS "surgePercent"
+      `SELECT id,pickup,dropoff,map_enabled AS enabled,route_changes_enabled AS "routeChangesEnabled",base_lkr AS "baseLkr",km_lkr AS "kmLkr",radius_km AS "radiusKm",surge_percent AS "surgePercent",geofence_polygon AS "geofencePolygon"
        FROM yamu.service_routes WHERE enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL
        ORDER BY pickup,dropoff LIMIT 100`)).rows;
+  }
+
+  async riderWallet(actor: Actor) {
+    this.requireRole(actor, 'rider');
+    const bal = await this.db.pool.query<{ balanceMinor: number }>(
+      `SELECT COALESCE(SUM(amount_minor), 0)::int AS "balanceMinor" FROM yamu.rider_wallet_entries WHERE rider_id = $1`,
+      [actor.id],
+    );
+    const entries = await this.db.pool.query(
+      `SELECT id, trip_id AS "tripId", kind, amount_minor AS "amountMinor", note, created_at AS "createdAt"
+       FROM yamu.rider_wallet_entries WHERE rider_id = $1 ORDER BY created_at DESC LIMIT 30`,
+      [actor.id],
+    );
+    return { balanceMinor: bal.rows[0]?.balanceMinor ?? 0, currency: 'LKR', entries: entries.rows };
+  }
+
+  async creditRiderWallet(actor: Actor, riderId: string, input: { kind: 'topup' | 'refund' | 'adjustment'; amountMinor: number; note: string }) {
+    this.requireRole(actor, 'dispatcher');
+    const rider = await this.db.pool.query<{ id: string; displayName: string }>(
+      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND role = 'rider'`,
+      [riderId],
+    );
+    if (!rider.rows[0]) throw new NotFoundException('Rider account not found.');
+    return this.db.transaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 29))', [riderId]);
+      if (input.amountMinor < 0) {
+        const cur = (await client.query<{ b: number }>('SELECT COALESCE(SUM(amount_minor), 0)::int AS b FROM yamu.rider_wallet_entries WHERE rider_id = $1', [riderId])).rows[0]?.b ?? 0;
+        if (cur + input.amountMinor < 0) throw new ConflictException('Wallet balance cannot go below zero.');
+      }
+      await client.query(
+        `INSERT INTO yamu.rider_wallet_entries (rider_id, kind, amount_minor, note, actor_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [riderId, input.kind, input.amountMinor, input.note, actor.id],
+      );
+      await client.query(
+        `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $2, 'rider_wallet_credit', $3)`,
+        [actor.id, riderId, `${input.kind} LKR ${(input.amountMinor / 100).toFixed(2)}: ${input.note}`],
+      );
+      const bal = (await client.query<{ b: number }>('SELECT COALESCE(SUM(amount_minor), 0)::int AS b FROM yamu.rider_wallet_entries WHERE rider_id = $1', [riderId])).rows[0]?.b ?? 0;
+      return { riderId, balanceMinor: bal, currency: 'LKR' };
+    });
+  }
+
+  async routeLandmarks(actor: Actor, routeId: string) {
+    this.requireRole(actor, 'rider');
+    return (await this.db.pool.query(
+      `SELECT id, route_id AS "routeId", name, category, latitude, longitude
+       FROM yamu.pickup_landmarks WHERE route_id = $1 AND enabled ORDER BY name LIMIT 40`,
+      [routeId],
+    )).rows;
+  }
+
+  async adminLandmarks(actor: Actor, input?: {
+    id?: string; enabled?: boolean;
+    routeId?: string; name?: string; category?: string; latitude?: number; longitude?: number;
+  }) {
+    this.requireRole(actor, 'dispatcher');
+    if (input?.id && input.enabled !== undefined) {
+      await this.db.pool.query('UPDATE yamu.pickup_landmarks SET enabled = $2 WHERE id = $1', [input.id, input.enabled]);
+    } else if (input?.routeId && input.name && input.latitude !== undefined && input.longitude !== undefined) {
+      await this.db.pool.query(
+        `INSERT INTO yamu.pickup_landmarks (route_id, name, category, latitude, longitude)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [input.routeId, input.name, input.category ?? 'landmark', input.latitude, input.longitude],
+      );
+      await this.db.pool.query(
+        `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $1, 'landmark_created', $2)`,
+        [actor.id, `Added pickup landmark "${input.name}" (${input.category ?? 'landmark'})`],
+      );
+    }
+    return (await this.db.pool.query(
+      `SELECT l.id, l.route_id AS "routeId", r.pickup AS "routeName", l.name, l.category, l.latitude, l.longitude, l.enabled
+       FROM yamu.pickup_landmarks l JOIN yamu.service_routes r ON r.id = l.route_id
+       ORDER BY r.pickup, l.name LIMIT 200`,
+    )).rows;
+  }
+
+  async driverPayouts(actor: Actor) {
+    this.requireRole(actor, 'dispatcher');
+    const drivers = (await this.db.pool.query(
+      `SELECT a.id AS "driverId", a.display_name AS "driverName",
+          COALESCE(dc.plate, '') AS plate,
+          COALESCE(e.online_trips, 0)::int AS "onlineTrips",
+          COALESCE(e.gross_minor, 0)::bigint::text AS "grossMinor",
+          COALESCE(p.paid_minor, 0)::bigint::text AS "paidMinor",
+          GREATEST(0, COALESCE(e.gross_minor, 0) - COALESCE(p.paid_minor, 0))::bigint::text AS "payableMinor"
+       FROM yamu.accounts a
+       LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
+       LEFT JOIN LATERAL (
+         SELECT count(*) AS online_trips,
+           COALESCE(SUM(GREATEST(0, COALESCE(rev.fare_minor, q.fare_minor) + t.waiting_minor - q.discount_minor) + COALESCE(t.tip_minor, 0)), 0) AS gross_minor
+         FROM yamu.trips t
+         JOIN yamu.quotes q ON q.id = t.quote_id
+         LEFT JOIN yamu.route_revisions rev ON rev.id = t.route_revision_id
+         LEFT JOIN yamu.trip_payments tp ON tp.trip_id = t.id
+         WHERE t.driver_id = a.id AND t.status = 'completed'
+           AND (t.payment_method = 'wallet' OR tp.status = 'paid')
+       ) e ON true
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(SUM(amount_minor), 0) AS paid_minor FROM yamu.driver_payouts WHERE driver_id = a.id
+       ) p ON true
+       WHERE a.role = 'driver' AND (COALESCE(e.gross_minor, 0) > 0 OR COALESCE(p.paid_minor, 0) > 0)
+       ORDER BY GREATEST(0, COALESCE(e.gross_minor, 0) - COALESCE(p.paid_minor, 0)) DESC, a.display_name
+       LIMIT 100`,
+    )).rows;
+    const history = (await this.db.pool.query(
+      `SELECT dp.id, dp.driver_id AS "driverId", a.display_name AS "driverName",
+          dp.amount_minor AS "amountMinor", dp.reference, dp.paid_at AS "paidAt",
+          COALESCE(act.display_name, 'Staff') AS "actorName"
+       FROM yamu.driver_payouts dp
+       JOIN yamu.accounts a ON a.id = dp.driver_id
+       LEFT JOIN yamu.accounts act ON act.id = dp.actor_id
+       ORDER BY dp.paid_at DESC LIMIT 50`,
+    )).rows;
+    return { drivers, history };
+  }
+
+  async recordDriverPayout(actor: Actor, input: { driverId: string; amountMinor: number; reference: string }) {
+    this.requireRole(actor, 'dispatcher');
+    const drv = await this.db.pool.query<{ id: string; displayName: string }>(
+      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND role = 'driver'`,
+      [input.driverId],
+    );
+    if (!drv.rows[0]) throw new NotFoundException('Driver account not found.');
+    const inserted = await this.db.pool.query(
+      `INSERT INTO yamu.driver_payouts (driver_id, amount_minor, reference, actor_id)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, driver_id AS "driverId", amount_minor AS "amountMinor", reference, paid_at AS "paidAt"`,
+      [input.driverId, input.amountMinor, input.reference, actor.id],
+    );
+    await this.db.pool.query(
+      `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $2, 'driver_payout_recorded', $3)`,
+      [actor.id, input.driverId, `Recorded payout LKR ${(input.amountMinor / 100).toFixed(2)} (${input.reference})`],
+    );
+    return inserted.rows[0];
   }
 
   async searchAddress(actor:Actor,address:string,routeId?:string) {
@@ -424,15 +564,15 @@ export class Booking {
     if (paymentMethod === 'card' && !stripeCardEnabled()) {
       throw new ConflictException('Stripe card payments are not configured yet. Use Cash for now.');
     }
-    if (paymentMethod !== 'cash' && paymentMethod !== 'card') {
-      throw new ConflictException('Digital checkout (LankaQR, Wallet) activates once merchant settlement is configured. Use Cash or Card.');
+    if (paymentMethod === 'lankaqr') {
+      throw new ConflictException('LankaQR activates once domestic merchant settlement is configured. Use Cash, Card/PayPal, or Wallet.');
     }
     await this.expireSearches(actor.id);
     try {
       return await this.db.transaction(async client => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,25))',[actor.id]);
         const quote = await client.query(
-          'SELECT id,route_id,dropoff,map_details,promotion_code,discount_minor FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
+          'SELECT id,route_id,dropoff,fare_minor,map_details,promotion_code,discount_minor FROM yamu.quotes WHERE id = $1 AND rider_id = $2 FOR UPDATE', [quoteId, actor.id],
         );
         if (!quote.rows[0]) throw new NotFoundException('Quote not found.');
         if ((await client.query('SELECT 1 FROM yamu.scheduled_rides WHERE quote_id=$1',[quoteId])).rowCount)
@@ -450,6 +590,14 @@ export class Booking {
         const promo=quote.rows[0].promotion_code;
         if((acceptedDiscount??0)!==quote.rows[0].discount_minor)throw new ConflictException('Review the current discount before booking.');
         if(promo&&await discount(client,quoteId,actor.id,promo)!==quote.rows[0].discount_minor)throw new ConflictException('Promotion changed. Request a new quote.');
+        const netFareMinor = Math.max(0, Number(quote.rows[0].fare_minor) - Number(quote.rows[0].discount_minor));
+        if (paymentMethod === 'wallet') {
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 29))', [actor.id]);
+          const bal = (await client.query<{ b: number }>('SELECT COALESCE(SUM(amount_minor), 0)::int AS b FROM yamu.rider_wallet_entries WHERE rider_id = $1', [actor.id])).rows[0]?.b ?? 0;
+          if (bal < netFareMinor) {
+            throw new ConflictException(`Insufficient Yamu Wallet balance (LKR ${(bal / 100).toFixed(2)} available, LKR ${(netFareMinor / 100).toFixed(2)} required).`);
+          }
+        }
         const inserted = await client.query<{ id: string }>(
           `INSERT INTO yamu.trips (quote_id,rider_id,guest_name,rider_slot,payment_method)
            SELECT q.id,q.rider_id,$2,$3,$4 FROM yamu.quotes q JOIN yamu.service_routes r ON r.id = q.route_id
@@ -458,6 +606,13 @@ export class Booking {
         );
         if (!inserted.rows[0]) throw new ConflictException('Request a new quote before booking.');
         const id = inserted.rows[0].id;
+        if (paymentMethod === 'wallet' && netFareMinor > 0) {
+          await client.query(
+            `INSERT INTO yamu.rider_wallet_entries (rider_id, trip_id, kind, amount_minor, note, actor_id)
+             VALUES ($1, $2, 'ride_debit', $3, $4, $1)`,
+            [actor.id, id, -netFareMinor, `Ride to ${quote.rows[0].dropoff}`.slice(0, 200)],
+          );
+        }
         if(promo)await client.query('INSERT INTO yamu.promotion_redemptions(trip_id,code,rider_id,discount_minor) VALUES($1,$2,$3,$4)',[id,promo,actor.id,quote.rows[0].discount_minor]);
         await this.recordEvent(client, id, 1, actor.id, 'requested');
         const source = quote.rows[0];
@@ -786,8 +941,12 @@ export class Booking {
           COALESCE(s.completed_rides, 0)::int AS "completedRides",
           COALESCE(s.cancelled_rides, 0)::int AS "cancelledRides",
           COALESCE(s.spend_minor, 0)::bigint::text AS "spendMinor",
+          COALESCE(w.balance_minor, 0)::int AS "walletBalanceMinor",
           s.last_ride_at AS "lastRideAt"
         FROM yamu.accounts a
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(SUM(amount_minor), 0) AS balance_minor FROM yamu.rider_wallet_entries WHERE rider_id = a.id
+        ) w ON true
         LEFT JOIN LATERAL (
           SELECT count(*) AS total_rides,
             count(*) FILTER (WHERE status = 'completed') AS completed_rides,
@@ -1078,6 +1237,20 @@ export class Booking {
         await client.query('UPDATE yamu.trips SET cancellation_reason=$2,cancellation_minor=$3 WHERE id=$1',
           [trip.id,reason ?? (actor.role === 'dispatcher' ? 'Cancelled by dispatch' : 'Other'),actor.role==='rider'&&trip.status==='arrived'&&reason==='Plans changed'?(trip.pickup_policy?.cancel_minor??0):0]);
         await this.setStatus(client, trip, actor, 'cancelled');
+        if (trip.payment_method === 'wallet') {
+          const debit = await client.query<{ amt: number }>(
+            `SELECT ABS(amount_minor)::int AS amt FROM yamu.rider_wallet_entries WHERE trip_id = $1 AND kind = 'ride_debit' LIMIT 1`,
+            [trip.id],
+          );
+          const refundAmt = debit.rows[0]?.amt ?? 0;
+          if (refundAmt > 0) {
+            await client.query(
+              `INSERT INTO yamu.rider_wallet_entries (rider_id, trip_id, kind, amount_minor, note, actor_id)
+               VALUES ($1, $2, 'refund', $3, 'Auto-refund for cancelled wallet ride', $4)`,
+              [trip.rider_id, trip.id, refundAmt, actor.id],
+            );
+          }
+        }
       } else {
         if (actor.role !== 'driver' || actor.id !== trip.driver_id) throw new NotFoundException('Ride not found.');
         const transitions = { arrive: ['assigned', 'arrived'], start: ['arrived', 'in_progress'], complete: ['in_progress', 'completed'] } as const;

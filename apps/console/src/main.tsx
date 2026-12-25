@@ -3,6 +3,7 @@ import { AuditLog } from './AuditLog';
 import { Riders } from './Riders';
 import { Broadcast } from './Broadcast';
 import { PlatformSettings } from './PlatformSettings';
+import { Payouts } from './Payouts';
 import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
 import { Privacy } from './Privacy';
@@ -267,7 +268,8 @@ function SignIn({ auth, onReady }: { auth: SupabaseClient; onReady: (scope:Staff
 
 type MatchingRoute = { id: string; pickup: string; dropoff: string; configured: boolean; enabled: boolean };
 
-type MapRate = { routeChangesEnabled?:boolean; id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number };
+type MapRate = { routeChangesEnabled?:boolean; id: string; pickup: string; dropoff: string; enabled: boolean; baseLkr: number; kmLkr: number; radiusKm: number; geofencePolygon?: [number, number][] | null };
+type LandmarkRow = { id: string; routeId: string; routeName: string; name: string; category: string; latitude: number; longitude: number; enabled: boolean };
 
 function FareSimulator({auth}:{auth:SupabaseClient}){
   const [data,setData]=useState<{routes:MapRate[];categories:{code:string;name:string;multiplier:number;enabled:boolean}[]}>();
@@ -316,6 +318,7 @@ function FareSimulator({auth}:{auth:SupabaseClient}){
 function MapRates({ auth }: { auth: SupabaseClient }) {
   const [usage,setUsage] = useState<{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number;traffic:{today:number;month:number;dailyLimit:number;monthlyLimit:number};geocoding:{today:number;month:number;enabled:boolean;dailyLimit:number;monthlyLimit:number}}>();
   const [rates, setRates] = useState<MapRate[]>();
+  const [landmarks, setLandmarks] = useState<LandmarkRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   async function load(change?: object) {
@@ -324,6 +327,7 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     try {
       setUsage(await call(auth,'admin/google-maps-usage'));
       setRates(await call<MapRate[]>(auth, 'admin/map-settings', change));
+      setLandmarks(await call<LandmarkRow[]>(auth, 'admin/landmarks'));
       if (change) setMessage('Saved. New quotes use these settings.');
     } catch { setMessage('Unable to confirm map settings. Refresh before editing.'); setRates(undefined); }
     finally { setBusy(false); }
@@ -340,8 +344,21 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
     {rates?.map(rate=>{const surge=(rate as MapRate & {surgePercent?:number}).surgePercent??100;return <form className="map-rate" key={JSON.stringify(rate)} onSubmit={event=>{
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
+      const polyRaw = String(fields.get('polygon') || '').trim();
+      let geofencePolygon: [number, number][] | null | undefined = undefined;
+      if (polyRaw === '') geofencePolygon = null;
+      else {
+        try {
+          const parsed = JSON.parse(polyRaw);
+          if (!Array.isArray(parsed) || parsed.length < 3) throw new Error('Polygon needs at least 3 [lat, lng] pairs.');
+          geofencePolygon = parsed;
+        } catch (err) {
+          setMessage(err instanceof Error ? err.message : 'Invalid polygon JSON.');
+          return;
+        }
+      }
       void load({ routeId:rate.id, enabled:fields.has('enabled'),routeChangesEnabled:fields.has('routeChangesEnabled'), baseLkr:Number(fields.get('base')),
-        kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')), surgePercent:Number(fields.get('surge')||100) });
+        kmLkr:Number(fields.get('km')), radiusKm:Number(fields.get('radius')), surgePercent:Number(fields.get('surge')||100), geofencePolygon });
     }}>
       <div className="category-card-head"><strong>{rate.pickup} → {rate.dropoff}</strong><span className={surge>100?'category-pill active':'category-pill'}>{(surge/100).toFixed(2)}x {surge>100?'Peak':'Normal'}</span></div>
       <label><input type="checkbox" name="enabled" defaultChecked={rate.enabled} /> Allow map bookings</label>
@@ -350,11 +367,50 @@ function MapRates({ auth }: { auth: SupabaseClient }) {
       <label>Base (LKR)<input type="number" required min="0" max="10000" name="base" defaultValue={rate.baseLkr}/></label>
       <label>Per km (LKR)<input type="number" required min="1" max="10000" name="km" defaultValue={rate.kmLkr}/></label>
       <label>Surge % (100–200)<input type="number" required min="100" max="200" step="5" name="surge" defaultValue={surge}/></label>
+      <label>Custom polygon geofence JSON (optional `[[lat,lng],...]`)<input name="polygon" defaultValue={rate.geofencePolygon ? JSON.stringify(rate.geofencePolygon) : ''} placeholder="[[6.98,81.04],[7.00,81.04],[7.00,81.07]]"/></label>
       <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
         <button disabled={busy} className="primary">Save map fares</button>
         {surge>100&&<button type="button" disabled={busy} className="secondary" onClick={()=>void load({routeId:rate.id,enabled:rate.enabled,routeChangesEnabled:rate.routeChangesEnabled??true,baseLkr:rate.baseLkr,kmLkr:rate.kmLkr,radiusKm:rate.radiusKm,surgePercent:100})}>Reset to 1.00x</button>}
       </div>
     </form>;})}
+    {rates && rates.length > 0 && <div className="map-rate">
+      <div className="category-card-head"><strong>Quick pickup landmarks &amp; entrances</strong><span className="category-pill">{landmarks.length} saved</span></div>
+      <form style={{display:'grid',gap:'8px'}} onSubmit={async event=>{
+        event.preventDefault();
+        const form = event.currentTarget;
+        const fields = new FormData(form);
+        setBusy(true); setMessage('');
+        try {
+          setLandmarks(await call<LandmarkRow[]>(auth, 'admin/landmarks', {
+            routeId: String(fields.get('routeId')),
+            name: String(fields.get('name') || '').trim(),
+            category: String(fields.get('category') || 'landmark').trim(),
+            latitude: Number(fields.get('latitude')),
+            longitude: Number(fields.get('longitude')),
+          }));
+          form.reset();
+          setMessage('Pickup landmark added.');
+        } catch (e) { setMessage(e instanceof Error ? e.message : 'Could not add landmark.'); }
+        finally { setBusy(false); }
+      }}>
+        <label>Service zone<select name="routeId" required>{rates.map(r=><option key={r.id} value={r.id}>{r.pickup} → {r.dropoff}</option>)}</select></label>
+        <label>Landmark / Entrance name<input name="name" placeholder="Badulla Bus Stand Gate 1" required maxLength={80}/></label>
+        <label>Category<input name="category" defaultValue="gate" placeholder="gate / station / hotel" maxLength={30}/></label>
+        <label>Latitude<input name="latitude" type="number" step="0.0001" required placeholder="6.9896"/></label>
+        <label>Longitude<input name="longitude" type="number" step="0.0001" required placeholder="81.0558"/></label>
+        <button disabled={busy} className="primary">Add pickup landmark</button>
+      </form>
+      {landmarks.length > 0 && <ul style={{listStyle:'none',padding:0,margin:'8px 0 0',display:'grid',gap:'6px'}}>
+        {landmarks.map(l=><li key={l.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px'}}>
+          <span><strong>{l.name}</strong> <small>({l.routeName} · {l.category})</small></span>
+          <button type="button" className="secondary" disabled={busy} onClick={async()=>{
+            setBusy(true);
+            try { setLandmarks(await call<LandmarkRow[]>(auth, 'admin/landmarks', { id: l.id, enabled: !l.enabled })); }
+            finally { setBusy(false); }
+          }}>{l.enabled ? 'Disable' : 'Enable'}</button>
+        </li>)}
+      </ul>}
+    </div>}
     <form className="map-rate" onSubmit={async event=>{
       event.preventDefault();
       const form=event.currentTarget;
@@ -737,10 +793,36 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       <div className="admin-main">
         <header className="admin-topbar">
           <div className="admin-topbar-title"><h1 id="dispatch-page-title">{dispatchTitles[section]}</h1></div>
-          {(section==='overview'||section==='rides')&&<div className="refresh">
-            {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
-            <button className="secondary admin-icon-button" aria-label="Refresh rides" title="Refresh rides" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/></button>
-          </div>}
+          <div style={{display:'flex',alignItems:'center',gap:'10px',flexWrap:'wrap'}}>
+            <input
+              type="search"
+              aria-label="Global quick search"
+              placeholder="Quick search rides, drivers, plates…"
+              value={search}
+              onChange={e=>{
+                setSearch(e.target.value);
+                if (e.target.value.trim() && section !== 'rides') {
+                  setFilter('all');
+                  changePage(1);
+                }
+              }}
+              onKeyDown={e=>{
+                if (e.key === 'Enter' && search.trim()) {
+                  const q = search.trim().toLowerCase();
+                  const hitDriver = data?.drivers.some(d => d.displayName.toLowerCase().includes(q) || (d.plate ?? '').toLowerCase().includes(q));
+                  const hitTrip = trips.some(t => t.id.toLowerCase().includes(q) || t.pickup.toLowerCase().includes(q) || t.dropoff.toLowerCase().includes(q));
+                  if (hitTrip) { setFilter('all'); changePage(1); window.location.hash = 'rides'; }
+                  else if (hitDriver) { window.location.hash = 'drivers'; }
+                  else { window.location.hash = 'riders'; }
+                }
+              }}
+              style={{minWidth:'180px',maxWidth:'260px',padding:'6px 10px',borderRadius:'8px',border:'1px solid var(--border)'}}
+            />
+            {(section==='overview'||section==='rides')&&<div className="refresh">
+              {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
+              <button className="secondary admin-icon-button" aria-label="Refresh rides" title="Refresh rides" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/></button>
+            </div>}
+          </div>
         </header>
         <main className="admin-content" id="dispatch-content">
       {section==='overview'&&<section aria-labelledby="dispatch-page-title">
@@ -904,7 +986,10 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
         ]}/>
       </section>}
       {section==='finance'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
-        <Finance request={(path,body)=>call(auth,path,body)}/>
+        <SectionTabs id="finance-views" label="Finance views" tabs={[
+          {label:'Cash commissions & settlements',icon:'cash',content:<Finance request={(path,body)=>call(auth,path,body)}/>},
+          {label:'Driver online-ride payouts',icon:'chart',content:<Payouts request={(path,body)=>call(auth,path,body)}/>},
+        ]}/>
       </section>}
       {section==='policies'&&<section className="dispatch-group" aria-labelledby="dispatch-page-title">
         <SectionTabs id="policy-views" label="Dispatch policy views" tabs={[

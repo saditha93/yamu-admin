@@ -8,6 +8,7 @@ type RiderRow = {
   completedRides: number;
   cancelledRides: number;
   spendMinor: string;
+  walletBalanceMinor?: number;
   lastRideAt: string | null;
 };
 
@@ -21,9 +22,14 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
   const [filter, setFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string>();
+  const [walletId, setWalletId] = useState<string>();
+  const [walletAmount, setWalletAmount] = useState('500');
+  const [walletKind, setWalletKind] = useState<'topup' | 'refund' | 'adjustment'>('topup');
+  const [walletNote, setWalletNote] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   async function load() {
     setBusy(true);
@@ -52,6 +58,28 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not update rider status.');
+      setBusy(false);
+    }
+  }
+
+  async function creditWallet(rider: RiderRow) {
+    const minor = Math.round(Number(walletAmount) * 100);
+    if (!minor || walletNote.trim().length < 2) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await request(`admin/riders/${rider.id}/wallet`, {
+        kind: walletKind,
+        amountMinor: minor,
+        note: walletNote.trim(),
+      });
+      setWalletId(undefined);
+      setWalletNote('');
+      setNotice(`Credited ${currency.format(minor / 100)} to ${rider.displayName}'s Yamu Wallet.`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update rider wallet.');
       setBusy(false);
     }
   }
@@ -101,6 +129,7 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
           {error}
         </p>
       )}
+      {notice && <p role="status">{notice}</p>}
 
       {!rows && !error ? (
         <p className="empty">Loading riders…</p>
@@ -124,7 +153,8 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
                   <strong>{rider.displayName}</strong>
                   <small>
                     {rider.completedRides} completed · {rider.cancelledRides} cancelled ·{' '}
-                    {currency.format(Number(rider.spendMinor) / 100)}
+                    {currency.format(Number(rider.spendMinor) / 100)} ·{' '}
+                    Wallet {currency.format((rider.walletBalanceMinor ?? 0) / 100)}
                     {rider.lastRideAt ? ` · Last active ${when.format(new Date(rider.lastRideAt))}` : ' · No rides yet'}
                   </small>
                 </div>
@@ -132,19 +162,65 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
                   {rider.enabled ? 'Active' : 'Suspended'}
                 </span>
                 {canManage && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditingId(editingId === rider.id ? undefined : rider.id);
-                      setReason('');
-                    }}
-                  >
-                    {editingId === rider.id ? 'Cancel' : rider.enabled ? 'Suspend' : 'Restore'}
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        setWalletId(walletId === rider.id ? undefined : rider.id);
+                        setEditingId(undefined);
+                        setWalletNote('');
+                      }}
+                    >
+                      {walletId === rider.id ? 'Close wallet' : 'Wallet +LKR'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditingId(editingId === rider.id ? undefined : rider.id);
+                        setWalletId(undefined);
+                        setReason('');
+                      }}
+                    >
+                      {editingId === rider.id ? 'Cancel' : rider.enabled ? 'Suspend' : 'Restore'}
+                    </button>
+                  </div>
                 )}
               </div>
+              {walletId === rider.id && (
+                <div className="rider-crm-action">
+                  <select value={walletKind} onChange={e => setWalletKind(e.target.value as 'topup' | 'refund' | 'adjustment')}>
+                    <option value="topup">Top-up</option>
+                    <option value="refund">Ride refund</option>
+                    <option value="adjustment">Adjustment</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="1"
+                    value={walletAmount}
+                    placeholder="Amount (LKR)"
+                    onChange={e => setWalletAmount(e.target.value)}
+                    style={{ maxWidth: 120 }}
+                  />
+                  <input
+                    value={walletNote}
+                    placeholder="Reason / receipt note (min 2 chars)"
+                    maxLength={200}
+                    onChange={e => setWalletNote(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !Number(walletAmount) || walletNote.trim().length < 2}
+                    onClick={() => void creditWallet(rider)}
+                  >
+                    Apply credit
+                  </button>
+                </div>
+              )}
               {editingId === rider.id && (
                 <div className="rider-crm-action">
                   <input

@@ -118,6 +118,7 @@ class BookingController {
     return this.booking.mapSettings(actor, validate(z.strictObject({
       routeId:z.uuid(), enabled:z.boolean(), routeChangesEnabled:z.boolean().optional(), baseLkr:z.int().min(0).max(10000),
       kmLkr:z.int().min(1).max(10000), radiusKm:z.int().min(1).max(100), surgePercent:z.int().min(100).max(200).optional(),
+      geofencePolygon: z.array(z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)])).min(3).max(64).nullable().optional(),
     }),body));
   }
 
@@ -133,6 +134,66 @@ class BookingController {
       kmLkr: z.int().min(1).max(10000),
       radiusKm: z.int().min(1).max(100),
       surgePercent: z.int().min(100).max(200).optional(),
+      geofencePolygon: z.array(z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)])).min(3).max(64).nullable().optional(),
+    }), body));
+  }
+
+  @Get('wallet')
+  @Header('Cache-Control', 'private, no-store')
+  wallet(@Req() { actor }: ActorRequest) {
+    return this.booking.riderWallet(actor);
+  }
+
+  @Post('admin/riders/:id/wallet')
+  @HttpCode(200)
+  creditRiderWallet(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
+    return this.booking.creditRiderWallet(actor, validate(z.uuid(), id), validate(z.strictObject({
+      kind: z.enum(['topup', 'refund', 'adjustment']),
+      amountMinor: z.int().refine(v => v !== 0 && Math.abs(v) <= 50000000),
+      note: z.string().trim().min(2).max(200),
+    }), body));
+  }
+
+  @Get('landmarks/:routeId')
+  @Header('Cache-Control', 'private, no-store')
+  routeLandmarks(@Req() { actor }: ActorRequest, @Param('routeId') routeId: string) {
+    return this.booking.routeLandmarks(actor, validate(z.uuid(), routeId));
+  }
+
+  @Get('admin/landmarks')
+  @Header('Cache-Control', 'no-store')
+  listAdminLandmarks(@Req() { actor }: ActorRequest) {
+    return this.booking.adminLandmarks(actor);
+  }
+
+  @Post('admin/landmarks')
+  @HttpCode(200)
+  saveAdminLandmark(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.adminLandmarks(actor, validate(z.union([
+      z.strictObject({ id: z.uuid(), enabled: z.boolean() }),
+      z.strictObject({
+        routeId: z.uuid(),
+        name: z.string().trim().min(2).max(80),
+        category: z.string().trim().min(2).max(30).optional(),
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+      }),
+    ]), body));
+  }
+
+  @Get('admin/payouts')
+  @Header('Cache-Control', 'no-store')
+  listPayouts(@Req() { actor }: ActorRequest) {
+    return this.booking.driverPayouts(actor);
+  }
+
+  @Post('admin/payouts')
+  @HttpCode(200)
+  recordPayout(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.recordDriverPayout(actor, validate(z.strictObject({
+      driverId: z.uuid(),
+      amountMinor: z.int().min(100).max(50000000),
+      reference: z.string().trim().min(2).max(120),
     }), body));
   }
 
