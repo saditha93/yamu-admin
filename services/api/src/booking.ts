@@ -161,6 +161,49 @@ export class Booking {
     return {center:result.rows[0]??null};
   }
 
+  async driverZones(actor: Actor) {
+    this.requireRole(actor, 'driver');
+    return (await this.db.pool.query(
+      `SELECT id, pickup, pickup_lat AS latitude, pickup_lon AS longitude,
+              radius_km AS "radiusKm", surge_percent AS "surgePercent"
+       FROM yamu.service_routes
+       WHERE enabled AND map_enabled AND pickup_lat IS NOT NULL AND pickup_lon IS NOT NULL
+       ORDER BY surge_percent DESC, pickup LIMIT 50`,
+    )).rows;
+  }
+
+  async nearbyDrivers(actor: Actor, point: Point) {
+    this.requireRole(actor, 'rider');
+    const rows = (await this.db.pool.query<{ latitude: number; longitude: number; categoryCode: string }>(
+      `SELECT p.latitude, p.longitude, COALESCE(dc.category_code, 'standard') AS "categoryCode"
+       FROM yamu.driver_presence p
+       JOIN yamu.accounts a ON a.id = p.driver_id
+       LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
+       WHERE p.captured_at > clock_timestamp() - interval '60 seconds'
+         AND a.enabled AND a.role = 'driver' AND ${eligible('a.id')}
+         AND NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id AND t.status IN ('assigned','arrived','in_progress'))
+       LIMIT 40`,
+    )).rows;
+    const drivers = rows
+      .map(row => {
+        const meters = Math.round(distance(point, { latitude: row.latitude, longitude: row.longitude }));
+        return {
+          latitude: Number(row.latitude.toFixed(4)),
+          longitude: Number(row.longitude.toFixed(4)),
+          categoryCode: row.categoryCode,
+          distanceMeters: meters,
+          etaMinutes: Math.max(2, Math.ceil(meters / 400)),
+        };
+      })
+      .filter(d => d.distanceMeters <= 8000)
+      .sort((a, b) => a.distanceMeters - b.distanceMeters)
+      .slice(0, 15);
+    return {
+      drivers,
+      nearestEtaMinutes: drivers[0]?.etaMinutes ?? null,
+    };
+  }
+
   async routes(actor: Actor) {
     this.requireRole(actor, 'rider');
     return (await this.db.pool.query(
@@ -576,15 +619,19 @@ export class Booking {
   }
 
   private async retryWaitingRide(client: PoolClient, driverId: string) {
-    // One waiting ride per fresh update. Skip locks held by dispatch, cancellation or another driver.
+    // One waiting ride per fresh update; prioritize On My Way destination matches first.
     const waiting = await client.query<{ id: string }>(
       `SELECT t.id ${matchingTables}
+       LEFT JOIN yamu.driver_preferences dp ON dp.driver_id = p.driver_id
        WHERE p.driver_id=$1 AND ${eligiblePair}
          AND ${distanceKey} <= ${nearbyLimit}
          AND NOT EXISTS (SELECT 1 FROM yamu.offers o WHERE o.trip_id=t.id AND o.expires_at > clock_timestamp())
          AND NOT EXISTS (SELECT 1 FROM yamu.offers o JOIN yamu.trips open ON open.id=o.trip_id
            WHERE o.driver_id=$1 AND open.status='requested' AND o.expires_at > clock_timestamp())
-       ORDER BY t.updated_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`, [driverId]);
+       ORDER BY CASE
+         WHEN dp.destination_label IS NOT NULL AND position(lower(dp.destination_label) in lower(coalesce(q.dropoff, r.dropoff))) > 0 THEN 0
+         ELSE 1
+       END, t.updated_at, t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`, [driverId]);
     if (waiting.rows[0]) await this.autoOffer(client, waiting.rows[0].id);
   }
 

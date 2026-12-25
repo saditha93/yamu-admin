@@ -1402,3 +1402,21 @@ test('trips record cash paymentMethod and guard unconfigured digital checkout',a
  assert.equal(booked.body.paymentMethod,'cash');
  await call('rider','/v1/trips/'+booked.body.id+'/cancel',{reason:'Plans changed'});
 });
+
+test('nearby drivers returns anonymized supply with ETA and driver zones exposes surge multipliers',async()=>{
+ assert.equal((await call('driver','/v1/drivers/nearby?lat=7&lng=81')).status,403);
+ assert.equal((await call('rider','/v1/drivers/me/zones')).status,403);
+ const track='/v1/drivers/me/tracking';
+ const {lease}=(await call('driver2',track,{action:'start'})).body;
+ await call('driver2',track,{action:'fix',lease,point:{latitude:7.005,longitude:81.005,capturedAt:Date.now()}});
+ const nearby=await call('rider','/v1/drivers/nearby?lat=7&lng=81');
+ assert.equal(nearby.status,200);
+ assert.ok(nearby.body.drivers.length>=1);
+ assert.equal(typeof nearby.body.nearestEtaMinutes,'number');
+ assert.equal(nearby.body.drivers[0].driverId,undefined);
+ assert.equal(nearby.body.drivers[0].name,undefined);
+ const zones=await call('driver2','/v1/drivers/me/zones');
+ assert.equal(zones.status,200);
+ assert.ok(Array.isArray(zones.body));
+ await call('driver2',track,{action:'stop',lease});
+});

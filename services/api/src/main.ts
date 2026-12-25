@@ -18,7 +18,7 @@ import { VerificationController } from './verification.js';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   BadRequestException, Body, Controller, Get, Header, HttpCode, Module, Param,
-  Post, Req, UseGuards,
+  Post, Query, Req, UseGuards,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { z } from 'zod';
@@ -54,6 +54,22 @@ class BookingController {
   @Get('drivers/me/map-center')
   @Header('Cache-Control','private, no-store')
   driverCenter(@Req() {actor}:ActorRequest){return this.booking.driverCenter(actor);}
+
+  @Get('drivers/me/zones')
+  @Header('Cache-Control', 'private, no-store')
+  driverZones(@Req() { actor }: ActorRequest) {
+    return this.booking.driverZones(actor);
+  }
+
+  @Get('drivers/nearby')
+  @Header('Cache-Control', 'private, no-store')
+  nearbyDrivers(@Req() { actor }: ActorRequest, @Query('lat') lat: string, @Query('lng') lng: string) {
+    const point = validate(z.strictObject({
+      latitude: z.coerce.number().min(-90).max(90),
+      longitude: z.coerce.number().min(-180).max(180),
+    }), { latitude: lat, longitude: lng });
+    return this.booking.nearbyDrivers(actor, point);
+  }
 
   @Get('routes')
   routes(@Req() { actor }: ActorRequest) { return this.booking.routes(actor); }
