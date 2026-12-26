@@ -1,4 +1,5 @@
 import {BadRequestException,ConflictException,Controller,ForbiddenException,Get,Header,HttpCode,Post,Req,Body,UseGuards} from '@nestjs/common';
+import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {AccountGuard,type ActorRequest} from './auth.js';
 import {Database} from './database.js';
@@ -25,19 +26,67 @@ const mutation=z.discriminatedUnion('action',[
 @UseGuards(AccountGuard)
 export class FinanceController {
  constructor(private readonly db:Database){}
+ private async commissionLimitMinor() {
+  const row = (await this.db.pool.query<{ lkr: number | null }>(
+   `SELECT (config->>'driverCommissionLimitLkr')::int AS lkr FROM yamu.platform_settings WHERE id = 1`,
+  )).rows[0];
+  const lkr = row?.lkr ?? 1500;
+  return Math.max(0, lkr) * 100;
+ }
  @Get('finance')
  @Header('Cache-Control','private, no-store')
  async driver(@Req(){actor}:ActorRequest){
   if(actor.role!=='driver')throw new ForbiddenException();
-  return {balance:(await this.db.pool.query(balances+' AND a.id=$1',[actor.id])).rows[0],
-   entries:(await this.db.pool.query(`SELECT id,kind,amount_minor AS "amountMinor",reference,created_at AS "createdAt"
-    FROM yamu.finance_events WHERE driver_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100`,[actor.id])).rows};
+  const [balRes, entriesRes, limitMinor, cardRes] = await Promise.all([
+   this.db.pool.query(balances+' AND a.id=$1',[actor.id]),
+   this.db.pool.query(`SELECT id,kind,amount_minor AS "amountMinor",reference,created_at AS "createdAt"
+    FROM yamu.finance_events WHERE driver_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100`,[actor.id]),
+   this.commissionLimitMinor(),
+   this.db.pool.query<{ id: string; brand: string; last4: string }>(
+    `SELECT id, brand, last4 FROM yamu.saved_cards WHERE account_id=$1 ORDER BY is_default DESC, created_at DESC LIMIT 1`,
+    [actor.id],
+   ),
+  ]);
+  const balance = balRes.rows[0];
+  const ridesHidden = limitMinor > 0 && Number(balance?.balanceMinor ?? 0) >= limitMinor;
+  return {
+   balance,
+   entries: entriesRes.rows,
+   commissionLimitMinor: limitMinor,
+   ridesHidden,
+   commissionCard: cardRes.rows[0] ?? null,
+  };
+ }
+ @Post('finance/settle-card')
+ @HttpCode(200)
+ async settleWithCard(@Req(){actor}:ActorRequest){
+  if(actor.role!=='driver')throw new ForbiddenException();
+  await this.db.transaction(async client=>{
+   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,23))',[actor.id]);
+   const card=(await client.query<{id:string;brand:string;last4:string}>(
+    `SELECT id, brand, last4 FROM yamu.saved_cards WHERE account_id=$1 ORDER BY is_default DESC, created_at DESC LIMIT 1`,
+    [actor.id],
+   )).rows[0];
+   if(!card)throw new ConflictException('Register a Commission & Payout card in Profile first.');
+   const balance=(await client.query(balances+' AND a.id=$1',[actor.id])).rows[0];
+   const due=Math.round(Number(balance?.balanceMinor??0));
+   if(due<=0)throw new ConflictException('No unpaid commission due.');
+   const ref=`Card settlement (${card.brand} •••• ${card.last4})`;
+   await client.query(
+    'INSERT INTO yamu.finance_events(id,driver_id,actor_id,kind,amount_minor,reference) VALUES($1,$2,$3,$4,$5,$6)',
+    [randomUUID(),actor.id,actor.id,'settlement',-due,ref],
+   );
+  });
+  return this.driver({actor} as ActorRequest);
  }
  @Get('admin/finance')
  @Header('Cache-Control','private, no-store')
  async admin(@Req(){actor}:ActorRequest){
   if(actor.role!=='dispatcher')throw new ForbiddenException();
-  return {balances:(await this.db.pool.query(balances+' ORDER BY a.display_name,a.id')).rows,
+  const limitMinor = await this.commissionLimitMinor();
+  return {
+   commissionLimitMinor: limitMinor,
+   balances:(await this.db.pool.query(balances+' ORDER BY a.display_name,a.id')).rows,
    rates:(await this.db.pool.query('SELECT code,name,commission_bps AS bps FROM yamu.vehicle_categories ORDER BY code')).rows,
    entries:(await this.db.pool.query(`SELECT id,driver_id AS "driverId",actor_id AS "actorId",kind,amount_minor AS "amountMinor",reference,created_at AS "createdAt"
     FROM yamu.finance_events ORDER BY created_at DESC,id DESC LIMIT 100`)).rows,

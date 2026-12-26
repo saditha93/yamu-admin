@@ -2,7 +2,7 @@ import {useEffect,useState,useRef,type FormEvent} from 'react';
 import {icons} from './heritageAssets';
 type Balance={driverId:string;name:string;grossMinor:number;commissionMinor:number;discountMinor:number;paidMinor:number;netMinor:number;settledMinor:number;adjustedMinor:number;balanceMinor:number};
 type Entry={id:string;driverId:string;actorId:string;kind:string;amountMinor:number;reference:string;createdAt:string};
-type Data={balances:Balance[];rates:{code:string;name:string;bps:number}[];entries:Entry[];changes:{code:string;actorId:string;previousBps:number;newBps:number;createdAt:string}[]};
+type Data={commissionLimitMinor?:number;balances:Balance[];rates:{code:string;name:string;bps:number}[];entries:Entry[];changes:{code:string;actorId:string;previousBps:number;newBps:number;createdAt:string}[]};
 const money=(n:number)=>new Intl.NumberFormat('en-LK',{style:'currency',currency:'LKR'}).format(n/100);
 export function Finance({request}:{request:<T>(path:string,body?:object)=>Promise<T>}){
  const [data,setData]=useState<Data>();const [busy,setBusy]=useState(false);const [error,setError]=useState('');
@@ -59,8 +59,11 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
  {data&&tab==='balances'&&<section className="surface finance-card">
  <label>Search drivers<input type="search" placeholder="Driver name" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/></label>
  {!balances.length&&<p className="empty">No matching driver balances.</p>}
- {balances.map(b=><div className="finance-balance" key={b.driverId}>
- <div className="finance-toolbar"><div><h3>{b.name}</h3><p>{b.balanceMinor<0?'Platform owes driver':'Outstanding'} · <strong>{money(Math.abs(b.balanceMinor))}</strong></p></div>
+ {balances.map(b=>{
+ const limit=data.commissionLimitMinor??150000;
+ const ridesHidden=limit>0&&b.balanceMinor>=limit;
+ return <div className="finance-balance" key={b.driverId}>
+ <div className="finance-toolbar"><div><h3>{b.name} {ridesHidden&&<span style={{marginLeft:8,padding:'2px 8px',borderRadius:99,fontSize:11,background:'#FEE2E2',color:'#B91C1C',fontWeight:700}}>Rides Hidden (Unpaid)</span>}</h3><p>{b.balanceMinor<0?'Platform owes driver':'Outstanding'} · <strong>{money(Math.abs(b.balanceMinor))}</strong>{limit>0&&b.balanceMinor>0?` · Limit ${money(limit)}`:''}</p></div>
  <button className="secondary" aria-expanded={expanded===b.driverId} onClick={()=>setExpanded(v=>v===b.driverId?'':b.driverId)}>{expanded===b.driverId?'Close':'Record transaction'}</button></div>
  <dl className="finance-breakdown">{([['Gross',b.grossMinor],['Commission',b.commissionMinor],['Net',b.netMinor],['Platform-funded discounts',b.discountMinor],['Paid',b.paidMinor],['Settled',b.settledMinor],['Adjustments',b.adjustedMinor]] as const).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}</dl>
  {expanded===b.driverId&&<form className="finance-card finance-entry-form" onSubmit={e=>void record(e,b.driverId)}>
@@ -68,7 +71,7 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
  <label>Amount (LKR)<input name="amount" type="number" step="0.01" required/></label>
  <label>Receipt reference or adjustment reason<input name="reference" required minLength={3} maxLength={200}/></label>
  <button className="primary" disabled={busy}>Record transaction</button></form>}
- </div>)}
+ </div>;})}
  {filtered.length>10&&<nav className="queue-pages" aria-label="Driver balance pages"><span>Page {currentPage} of {pageCount}</span><div><button className="secondary" disabled={currentPage===1} onClick={()=>setPage(currentPage-1)}>Previous</button><button className="secondary" disabled={currentPage===pageCount} onClick={()=>setPage(currentPage+1)}>Next</button></div></nav>}
  </section>}
  {data&&tab==='history'&&<div className="finance-history">

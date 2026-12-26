@@ -243,6 +243,7 @@ class BookingController {
       emergencyAmbulanceNumber: z.string().trim().min(2).max(20).optional(),
       offerExpirySeconds: z.int().min(15).max(180).optional(),
       searchTimeoutMinutes: z.int().min(1).max(30).optional(),
+      driverCommissionLimitLkr: z.int().min(0).max(500000).optional(),
       announcementBanner: z.string().trim().max(240).optional(),
     }), body));
   }

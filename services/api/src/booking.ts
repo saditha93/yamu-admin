@@ -39,8 +39,15 @@ const matchingTables = `FROM yamu.trips t JOIN yamu.quotes q ON q.id = t.quote_i
     COALESCE((q.map_details #>> '{pickup,latitude}')::float8,r.pickup_lat) AS lat,
     COALESCE((q.map_details #>> '{pickup,longitude}')::float8,r.pickup_lon) AS lon) pos
   CROSS JOIN yamu.driver_presence p JOIN yamu.accounts a ON a.id = p.driver_id`;
+const commissionClear = (driverId: string) => `(
+  COALESCE((SELECT (config->>'driverCommissionLimitLkr')::int FROM yamu.platform_settings WHERE id = 1), 1500) <= 0
+  OR (
+    COALESCE((SELECT SUM(commission_minor - discount_minor) FROM yamu.cash_receipts WHERE driver_id = ${driverId}), 0)
+    + COALESCE((SELECT SUM(amount_minor) FROM yamu.finance_events WHERE driver_id = ${driverId}), 0)
+  ) < COALESCE((SELECT (config->>'driverCommissionLimitLkr')::int FROM yamu.platform_settings WHERE id = 1), 1500) * 100
+)`;
 const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() - interval '5 minutes' AND r.auto_offer AND r.enabled
-  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=a.id AND dc.category_code=q.category_code)
+  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')} AND ${commissionClear('a.id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=a.id AND dc.category_code=q.category_code)
   AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
     WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
 
@@ -183,7 +190,7 @@ export class Booking {
        JOIN yamu.accounts a ON a.id = p.driver_id
        LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
        WHERE p.captured_at > clock_timestamp() - interval '60 seconds'
-         AND a.enabled AND a.role = 'driver' AND ${eligible('a.id')}
+         AND a.enabled AND a.role = 'driver' AND ${eligible('a.id')} AND ${commissionClear('a.id')}
          AND NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id AND t.status IN ('assigned','arrived','in_progress'))
        LIMIT 40`,
     )).rows;
@@ -297,6 +304,7 @@ export class Booking {
       emergencyAmbulanceNumber: '1990',
       offerExpirySeconds: 45,
       searchTimeoutMinutes: 5,
+      driverCommissionLimitLkr: 1500,
       announcementBanner: '',
     };
   }
@@ -717,7 +725,7 @@ export class Booking {
       }
       if (paymentMethod === 'card') {
         const hasCard = await client.query(
-          'SELECT 1 FROM yamu.saved_payment_cards WHERE account_id = $1 AND active = true LIMIT 1',
+          'SELECT 1 FROM yamu.saved_cards WHERE account_id = $1 LIMIT 1',
           [actor.id],
         );
         if (!hasCard.rowCount) {
@@ -1145,7 +1153,7 @@ export class Booking {
               q.pickup,q.dropoff,q.category_code AS "categoryCode",q.category_name AS "categoryName",q.map_details AS "mapDetails",(q.fare_minor-q.discount_minor) AS "fareMinor",q.fare_minor AS "originalFareMinor",q.discount_minor AS "discountMinor", t.payment_method AS "paymentMethod", 'LKR' AS currency
        FROM yamu.offers o JOIN yamu.trips t ON t.id = o.trip_id JOIN yamu.quotes q ON q.id = t.quote_id
        LEFT JOIN yamu.scheduled_rides sr ON sr.trip_id=t.id
-       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=o.driver_id AND dc.category_code=q.category_code)
+       WHERE o.driver_id = $1 AND ${eligible('o.driver_id')} AND ${commissionClear('o.driver_id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=o.driver_id AND dc.category_code=q.category_code)
          AND (NOT EXISTS(SELECT FROM yamu.driver_tracking WHERE driver_id=$1) OR
            EXISTS(SELECT FROM yamu.driver_tracking d JOIN yamu.driver_presence p ON p.driver_id=d.driver_id
              WHERE d.driver_id=$1 AND d.enabled AND p.captured_at>clock_timestamp()-interval '30 seconds') OR
@@ -1190,6 +1198,10 @@ export class Booking {
         if (trip.status !== 'requested') throw new ConflictException('This ride has already been taken or closed.');
         await this.requireVerified(client, actor.id);
         await this.requireCategory(client,trip.category_code,actor.id);
+        const commCheck = await client.query(`SELECT 1 WHERE ${commissionClear('$1')}`, [actor.id]);
+        if (!commCheck.rowCount) {
+          throw new ConflictException('Your unpaid commission exceeds the allowed limit. Settle your commission to accept rides.');
+        }
         const offline=await client.query(`SELECT 1 FROM yamu.driver_tracking d WHERE d.driver_id=$1 AND
           (NOT d.enabled OR NOT EXISTS(SELECT FROM yamu.driver_presence p WHERE p.driver_id=$1 AND p.captured_at>clock_timestamp()-interval '30 seconds'))`,[actor.id]);
         if(offline.rowCount)throw new ConflictException('Go online again before accepting a ride.');

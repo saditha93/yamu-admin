@@ -14,6 +14,7 @@ type PlatformConfig = {
   emergencyAmbulanceNumber?: string;
   offerExpirySeconds?: number;
   searchTimeoutMinutes?: number;
+  driverCommissionLimitLkr?: number;
   announcementBanner: string;
 };
 
@@ -65,6 +66,7 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
       emergencyAmbulanceNumber: String(f.get('emergencyAmbulanceNumber') || '1990').trim(),
       offerExpirySeconds: Number(f.get('offerExpirySeconds') || 45),
       searchTimeoutMinutes: Number(f.get('searchTimeoutMinutes') || 5),
+      driverCommissionLimitLkr: Math.max(0, Number(f.get('driverCommissionLimitLkr') ?? 1500)),
       announcementBanner: String(f.get('announcementBanner') || '').trim(),
     });
   }
@@ -89,6 +91,7 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
           <label>Emergency Ambulance number<input name="emergencyAmbulanceNumber" defaultValue={cfg.emergencyAmbulanceNumber ?? '1990'} maxLength={20} required /></label>
           <label>Driver offer expiry (seconds)<input name="offerExpirySeconds" type="number" min="15" max="180" defaultValue={cfg.offerExpirySeconds ?? 45} required /></label>
           <label>Ride search timeout (minutes)<input name="searchTimeoutMinutes" type="number" min="1" max="30" defaultValue={cfg.searchTimeoutMinutes ?? 5} required /></label>
+          <label>Driver unpaid commission limit — hide rides above (LKR, 0 = disabled)<input name="driverCommissionLimitLkr" type="number" min="0" max="500000" defaultValue={cfg.driverCommissionLimitLkr ?? 1500} required /></label>
           <label>Live announcement banner (optional)<input name="announcementBanner" placeholder="e.g. Festival surge pricing active in Kandy" defaultValue={cfg.announcementBanner} maxLength={240} /></label>
           <label><input name="freeMapsFallbackEnabled" type="checkbox" defaultChecked={cfg.freeMapsFallbackEnabled} /> Enable automatic OpenMap (OSRM/Nominatim) fallback when Google quota runs out</label>
           <button disabled={busy} className="primary">Save platform settings</button>
