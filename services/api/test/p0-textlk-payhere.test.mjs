@@ -1,0 +1,209 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import pg from 'pg';
+
+const database = process.env.TEST_DATABASE_URL;
+assert.ok(database && new URL(database).hostname === '127.0.0.1' && new URL(database).pathname === '/yamu_test',
+  'Set TEST_DATABASE_URL to a disposable yamu_test database on 127.0.0.1.');
+
+const db = new pg.Client({ connectionString: database });
+const riderId = randomUUID();
+const smsUserId = randomUUID();
+const merchantId = '1220001';
+const merchantSecret = 'PayHereTestSecret12345';
+
+const { publicKey, privateKey } = await generateKeyPair('ES256');
+const jwk = { ...await exportJWK(publicKey), kid: 'p0-test', alg: 'ES256' };
+
+let lastSms = null;
+const mockServer = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const body = Buffer.concat(chunks).toString('utf8');
+  if (req.url === '/sms/send' && req.method === 'POST') {
+    lastSms = { auth: req.headers.authorization, body: JSON.parse(body) };
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'success', data: { uid: 'txlk-999' } }));
+    return;
+  }
+  if (req.url === '/auth/v1/admin/users' && req.method === 'POST') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: smsUserId }));
+    return;
+  }
+  if (req.url === '/auth/v1/admin/generate_link' && req.method === 'POST') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      user: { id: smsUserId },
+      properties: { hashed_token: 'mock_magiclink_token_hash_123' },
+    }));
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] }));
+});
+
+let api, apiPort, routeId, issuer = '';
+
+const token = async (sub) => new SignJWT({ aal: 'aal1', aud: 'authenticated', role: 'authenticated' })
+  .setProtectedHeader({ alg: 'ES256', kid: jwk.kid })
+  .setIssuer(issuer).setSubject(sub).setIssuedAt().setExpirationTime('10m').sign(privateKey);
+
+const call = async (method, path, sub, body) => {
+  const res = await fetch(`http://127.0.0.1:${apiPort}${path}`, {
+    method,
+    headers: {
+      ...(sub ? { Authorization: `Bearer ${await token(sub)}` } : {}),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  return { status: res.status, text, body: text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : null };
+};
+
+before(async () => {
+  await db.connect();
+  execFileSync(process.execPath, ['scripts/migrate.mjs'], {
+    cwd: process.cwd(), env: { ...process.env, DATABASE_URL: database }, stdio: 'pipe',
+  });
+  await db.query(`INSERT INTO yamu.accounts (id, role, display_name, enabled) VALUES
+    ($1, 'rider', 'PayHere Rider', true) ON CONFLICT (id) DO NOTHING`, [riderId]);
+  const r = await db.query(`INSERT INTO yamu.service_routes (pickup, dropoff, fare_minor, enabled, auto_offer, map_enabled, pickup_lat, pickup_lon, base_lkr, km_lkr, radius_km)
+    VALUES ('Colombo Fort', 'Galle Face', 150000, true, true, true, 6.9344, 79.8428, 300, 120, 15) RETURNING id`);
+  routeId = r.rows[0].id;
+
+  await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockServer.address().port;
+  issuer = `http://127.0.0.1:${mockPort}/auth/v1`;
+  const probe = createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  apiPort = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+
+  api = spawn(process.execPath, ['dist/main.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      APP_ENV: 'local',
+      PORT: String(apiPort),
+      PUBLIC_API_URL: `http://127.0.0.1:${apiPort}`,
+      DATABASE_URL: database,
+      SUPABASE_URL: `http://127.0.0.1:${mockPort}`,
+      SUPABASE_JWT_ISSUER: issuer,
+      SUPABASE_JWKS_URL: `http://127.0.0.1:${mockPort}`,
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key',
+      PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
+      TEXTLK_API_TOKEN: 'test-textlk-token',
+      TEXTLK_SENDER_ID: 'YamuTaxi',
+      TEXTLK_BASE_URL: `http://127.0.0.1:${mockPort}`,
+      PAYHERE_MERCHANT_ID: merchantId,
+      PAYHERE_MERCHANT_SECRET: merchantSecret,
+      PAYHERE_SANDBOX: 'true',
+    },
+    stdio: 'pipe',
+  });
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${apiPort}/health`)).ok) break; } catch {}
+    await new Promise(r2 => setTimeout(r2, 150));
+  }
+});
+
+after(async () => { api?.kill(); mockServer.close(); await db.end(); });
+
+test('P0-SMS: Text.lk +94 OTP send, rate-limit, wrong-code rejection, verify & replay guard', async () => {
+  const cfg = await call('GET', '/v1/auth/sms/config');
+  assert.equal(cfg.status, 200);
+  assert.equal(cfg.body.enabled, true);
+  assert.equal(cfg.body.provider, 'text.lk');
+
+  const sent = await call('POST', '/v1/auth/sms/send', null, { phone: '0771234567', role: 'rider', name: 'Nimal Perera' });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.phone, '+94771234567');
+  assert.equal(lastSms.auth, 'Bearer test-textlk-token');
+  assert.equal(lastSms.body.recipient, '94771234567');
+  assert.equal(lastSms.body.sender_id, 'YamuTaxi');
+
+  const otpMatch = lastSms.body.message.match(/\b(\d{6})\b/);
+  assert.ok(otpMatch, 'SMS message must contain 6-digit OTP');
+  const otp = otpMatch[1];
+
+  // Rate-limit: immediate resend blocked with 409
+  const resend = await call('POST', '/v1/auth/sms/send', null, { phone: '+94771234567', role: 'rider' });
+  assert.equal(resend.status, 409);
+
+  // Wrong code rejected
+  const bad = await call('POST', '/v1/auth/sms/verify', null, { phone: '+94771234567', code: otp === '000000' ? '999999' : '000000', role: 'rider' });
+  assert.equal(bad.status, 409);
+
+  // Valid code succeeds and returns magiclink tokenHash
+  const ok = await call('POST', '/v1/auth/sms/verify', null, { phone: '+94771234567', code: otp, role: 'rider' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.verified, true);
+  assert.equal(ok.body.tokenHash, 'mock_magiclink_token_hash_123');
+
+  // Replay rejected
+  const replay = await call('POST', '/v1/auth/sms/verify', null, { phone: '+94771234567', code: otp, role: 'rider' });
+  assert.equal(replay.status, 409);
+});
+
+test('P0-PayHere: Local LKR card checkout, auto-submit redirect HTML, MD5 IPN verification & settlement', async () => {
+  const cfg = await call('GET', '/v1/payments/config', riderId);
+  assert.equal(cfg.status, 200);
+  assert.equal(cfg.body.provider, 'payhere');
+  assert.equal(cfg.body.cardEnabled, true);
+  assert.equal(cfg.body.settlementCurrency, 'LKR');
+
+  const q = await call('POST', '/v1/quotes', riderId, { routeId });
+  const trip = await call('POST', '/v1/trips', riderId, { quoteId: q.body.id, paymentMethod: 'card' });
+  assert.equal(trip.status, 200);
+
+  const session = await call('POST', `/v1/payments/trips/${trip.body.id}/checkout`, riderId, {});
+  assert.equal(session.status, 200);
+  assert.equal(session.body.provider, 'payhere');
+  assert.equal(session.body.currency, 'LKR');
+  assert.ok(session.body.checkoutUrl.includes('/v1/payments/payhere/redirect/'));
+
+  // Redirect bridge returns auto-submitting PayHere sandbox form
+  const redir = await fetch(session.body.checkoutUrl);
+  assert.equal(redir.status, 200);
+  const html = await redir.text();
+  assert.ok(html.includes('https://sandbox.payhere.lk/pay/checkout'));
+  assert.ok(html.includes(session.body.sessionId));
+
+  // Forged md5sig rejected
+  const forged = await fetch(`http://127.0.0.1:${apiPort}/v1/webhooks/payhere`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      merchant_id: merchantId,
+      order_id: session.body.sessionId,
+      payhere_amount: '1500.00',
+      payhere_currency: 'LKR',
+      status_code: '2',
+      md5sig: 'INVALID_SIG',
+    }).toString(),
+  });
+  assert.equal(forged.status, 400);
+
+  // Official PayHere MD5 signature settles trip to paid
+  const md5 = (s) => createHash('md5').update(s, 'utf8').digest('hex').toUpperCase();
+  const validSig = md5(`${merchantId}${session.body.sessionId}1500.00LKR2${md5(merchantSecret)}`);
+  const ipn = await fetch(`http://127.0.0.1:${apiPort}/v1/webhooks/payhere`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      merchant_id: merchantId,
+      order_id: session.body.sessionId,
+      payment_id: 'PH-TXN-887766',
+      payhere_amount: '1500.00',
+      payhere_currency: 'LKR',
+      status_code: '2',
+      md5sig: validSig,
+    }).toString(),
+  });
+  assert.equal(ipn.status, 200);
+
+  const afterTrip = await call('GET', `/v1/trips/${trip.body.id}`, riderId);
+  assert.equal(afterTrip.body.paymentStatus, 'paid');
+});

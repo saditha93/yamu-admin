@@ -7,6 +7,13 @@ import { z } from 'zod';
 import { AccountGuard, ActorRequest } from './auth.js';
 import { Database } from './database.js';
 import { buildLankaQrPayload, lankaQrEnabled, renderLankaQrPngBase64 } from './lankaqr.js';
+import {
+  buildPayHereFormFields,
+  payHereCheckoutEndpoint,
+  payHereEnabled,
+  renderPayHereAutoSubmitHtml,
+  verifyPayHereIpnSignature,
+} from './payhere.js';
 
 function stripeBase() {
   return (process.env.STRIPE_API_BASE ?? 'https://api.stripe.com').replace(/\/$/, '');
@@ -25,7 +32,8 @@ export function stripeConfigured() {
   return Boolean(process.env.STRIPE_SECRET_KEY?.trim());
 }
 
-export function activeCardProvider(): 'paypal' | 'stripe' | null {
+export function activeCardProvider(): 'payhere' | 'paypal' | 'stripe' | null {
+  if (payHereEnabled()) return 'payhere';
   if (paypalConfigured()) return 'paypal';
   if (stripeConfigured()) return 'stripe';
   return null;
@@ -450,6 +458,57 @@ export class PaymentsController {
 
     const returnBase = (process.env.PAYMENT_RETURN_URL ?? process.env.STRIPE_RETURN_URL ?? 'https://downloads.yamu.taxi').replace(/\/$/, '');
 
+    if (provider === 'payhere') {
+      const apiPublic = (process.env.PUBLIC_API_URL ?? 'https://api-staging.yamu.taxi').replace(/\/$/, '');
+      const acct = (await this.db.pool.query<{ display_name: string | null; phone_e164: string | null }>(
+        'SELECT display_name, phone_e164 FROM yamu.accounts WHERE id = $1',
+        [actor.id],
+      )).rows[0];
+      const fullName = (acct?.display_name ?? 'Yamu Rider').trim();
+      const [firstName, ...rest] = fullName.split(/\s+/);
+      const lastName = rest.join(' ') || 'Rider';
+      const orderId = `YAMU-${trip.id.replace(/-/g, '').slice(0, 10).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
+      const fields = buildPayHereFormFields({
+        orderId,
+        amountMinor,
+        items: `Yamu Taxi: ${trip.pickup} to ${trip.dropoff}`,
+        firstName,
+        lastName,
+        email: 'rider@yamu.taxi',
+        phone: acct?.phone_e164 || '+94770000000',
+        returnUrl: `${apiPublic}/v1/payments/payhere/return?order_id=${encodeURIComponent(orderId)}`,
+        cancelUrl: `${apiPublic}/v1/payments/payhere/cancel?order_id=${encodeURIComponent(orderId)}`,
+        notifyUrl: `${apiPublic}/v1/webhooks/payhere`,
+      });
+      const checkoutUrl = `${apiPublic}/v1/payments/payhere/redirect/${encodeURIComponent(orderId)}`;
+      await this.db.pool.query(
+        `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, payhere_payload)
+         VALUES ($1, $2, 'payhere', $3, $4, 'LKR', 'LKR', $5, 'pending', $6, $7::jsonb)
+         ON CONFLICT (trip_id) DO UPDATE
+           SET provider = 'payhere',
+               session_id = EXCLUDED.session_id,
+               amount_minor = EXCLUDED.amount_minor,
+               currency = 'LKR',
+               settled_currency = 'LKR',
+               settled_amount = EXCLUDED.settled_amount,
+               status = 'pending',
+               checkout_url = EXCLUDED.checkout_url,
+               payhere_payload = EXCLUDED.payhere_payload,
+               updated_at = clock_timestamp()`,
+        [trip.id, actor.id, orderId, amountMinor, Number((amountMinor / 100).toFixed(2)), checkoutUrl, JSON.stringify(fields)],
+      );
+      return {
+        provider: 'payhere',
+        sessionId: orderId,
+        checkoutUrl,
+        status: 'pending',
+        amountMinor,
+        currency: 'LKR',
+        settledCurrency: 'LKR',
+        settledAmount: Number((amountMinor / 100).toFixed(2)),
+      };
+    }
+
     if (provider === 'paypal') {
       const apiPublic = (process.env.PUBLIC_API_URL ?? 'https://api-staging.yamu.taxi').replace(/\/$/, '');
       const fx = await getLkrPerUsd(this.db);
@@ -799,6 +858,92 @@ export class LankaQrWebhookController {
          WHERE provider = 'lankaqr'
            AND (($2::uuid IS NOT NULL AND trip_id = $2) OR ($3::text IS NOT NULL AND session_id = $3))`,
         [payload.transactionId ?? null, tripId, ref],
+      );
+    }
+    return { received: true };
+  }
+}
+
+@Controller('v1')
+export class PayHereCallbackController {
+  constructor(private readonly db: Database) {}
+
+  @Get('payments/payhere/redirect/:orderId')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  async redirectForm(@Param('orderId') orderId: string, @Res() res: { status: (c: number) => { send: (b: string) => void } }) {
+    if (!payHereEnabled()) {
+      res.status(503).send('<h1>PayHere is not configured yet.</h1>');
+      return;
+    }
+    const row = (await this.db.pool.query<{ payhere_payload: Record<string, string> | null }>(
+      `SELECT payhere_payload FROM yamu.trip_payments WHERE provider = 'payhere' AND session_id = $1 AND status = 'pending'`,
+      [orderId],
+    )).rows[0];
+    if (!row?.payhere_payload) {
+      res.status(404).send('<h1>Payment session not found or already completed.</h1>');
+      return;
+    }
+    res.status(200).send(renderPayHereAutoSubmitHtml(payHereCheckoutEndpoint(), row.payhere_payload));
+  }
+
+  @Get('payments/payhere/return')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  returnPage(@Query('order_id') orderId?: string) {
+    return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Payment Complete · Yamu</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FBF8F3;font-family:sans-serif;color:#0F3D3E;"><div style="background:#fff;padding:28px;border-radius:20px;text-align:center;max-width:340px;box-shadow:0 8px 24px rgba(15,61,62,.1);"><h2>Payment received!</h2><p style="color:#536761;">Order ${orderId ?? ''} confirmed. You can now return to the Yamu app.</p></div></body></html>`;
+  }
+
+  @Get('payments/payhere/cancel')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  cancelPage() {
+    return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Payment Cancelled · Yamu</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FBF8F3;font-family:sans-serif;color:#0F3D3E;"><div style="background:#fff;padding:28px;border-radius:20px;text-align:center;max-width:340px;box-shadow:0 8px 24px rgba(15,61,62,.1);"><h2>Payment cancelled</h2><p style="color:#536761;">No charge was made. Return to the Yamu app to retry or switch to Cash.</p></div></body></html>`;
+  }
+
+  @Post('webhooks/payhere')
+  @HttpCode(200)
+  async ipn(@Body() body: Record<string, string>) {
+    if (!payHereEnabled()) throw new ServiceUnavailableException('PayHere is not configured.');
+    const merchantId = String(body?.merchant_id ?? '');
+    const orderId = String(body?.order_id ?? '');
+    const payhereAmount = String(body?.payhere_amount ?? '');
+    const payhereCurrency = String(body?.payhere_currency ?? 'LKR');
+    const statusCode = String(body?.status_code ?? '');
+    const md5sig = String(body?.md5sig ?? '');
+    const paymentId = body?.payment_id ? String(body.payment_id) : null;
+
+    const valid = verifyPayHereIpnSignature({
+      merchantId,
+      orderId,
+      payhereAmount,
+      payhereCurrency,
+      statusCode,
+      md5sig,
+    });
+    if (!valid) throw new BadRequestException('Invalid PayHere md5sig.');
+
+    if (statusCode === '2') {
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'paid',
+             payment_intent_id = COALESCE($2, payment_intent_id),
+             paid_at = COALESCE(paid_at, clock_timestamp()),
+             updated_at = clock_timestamp()
+         WHERE provider = 'payhere' AND session_id = $1`,
+        [orderId, paymentId],
+      );
+    } else if (statusCode === '-1' || statusCode === '-2') {
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'failed', updated_at = clock_timestamp()
+         WHERE provider = 'payhere' AND session_id = $1 AND status <> 'paid'`,
+        [orderId],
+      );
+    } else if (statusCode === '-3') {
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'refunded', refunded_at = COALESCE(refunded_at, clock_timestamp()), updated_at = clock_timestamp()
+         WHERE provider = 'payhere' AND session_id = $1`,
+        [orderId],
       );
     }
     return { received: true };

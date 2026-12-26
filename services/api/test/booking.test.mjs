@@ -169,7 +169,7 @@ test('privacy requests are scoped, duplicate-safe and reviewed only by MFA staff
   assert.equal((await call('rider',path)).body[0].status,'closed');
 });
 
-test('registration requires recent OTP and a confirmed email or phone, and preserves an existing role',async()=>{
+test('registration requires recent OTP and a confirmed email or phone, and allows companion rider/driver role',async()=>{
   const {port}=auth.address();
   const id=randomUUID();
   const sign=async(timestamp)=>new SignJWT({aal:'aal1',amr:[{method:'otp',timestamp}]})
@@ -186,7 +186,7 @@ test('registration requires recent OTP and a confirmed email or phone, and prese
   tokens.register=await sign(now);
   assert.equal((await call('register',path,profile)).status,200);
   assert.equal((await call('register',path,profile)).status,200);
-  assert.equal((await call('register',path,{...profile,role:'rider'})).status,403);
+  assert.equal((await call('register',path,{...profile,role:'rider'})).status,200);
   assert.equal((await call('register',path,{...profile,role:'dispatcher'})).status,400);
   const emailId=randomUUID();
   tokens.register=await new SignJWT({aal:'aal1',amr:[{method:'otp',timestamp:now}]})
@@ -196,7 +196,7 @@ test('registration requires recent OTP and a confirmed email or phone, and prese
   assert.equal((await call('register',path,{role:'rider',name:'New Rider'})).status,403);
   await db.query('UPDATE auth.users SET email_confirmed_at=now() WHERE id=$1',[emailId]);
   assert.equal((await call('register',path,{role:'rider',name:'New Rider'})).status,200);
-  assert.equal((await call('register',path,{role:'driver',name:'New Rider'})).status,403);
+  assert.equal((await call('register',path,{role:'driver',name:'New Rider'})).status,200);
   await db.query('UPDATE yamu.accounts SET enabled=false WHERE id=$1',[emailId]);
   assert.equal((await call('register',path,{role:'rider',name:'New Rider'})).status,403);
   await db.query("UPDATE yamu.request_windows SET attempts=8 WHERE subject=$1 AND operation='registration'",[emailId]);

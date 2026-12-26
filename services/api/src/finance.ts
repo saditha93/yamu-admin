@@ -15,7 +15,7 @@ const balances = `SELECT a.id AS "driverId",a.display_name AS name,
  LEFT JOIN LATERAL (SELECT sum(fare_minor) gross,sum(commission_minor) commission,sum(discount_minor) discount FROM yamu.cash_receipts WHERE driver_id=a.id) r ON true
  LEFT JOIN LATERAL (SELECT -sum(amount_minor) FILTER (WHERE kind='settlement') settled,
  sum(amount_minor) FILTER (WHERE kind='adjustment') adjusted,sum(amount_minor) FILTER (WHERE kind='payout') paid FROM yamu.finance_events WHERE driver_id=a.id) e ON true
- WHERE a.role='driver'`;
+ WHERE 'driver' = ANY(a.roles)`;
 const mutation=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('rate'),code:categoryCode,bps:z.int().min(0).max(10000)}),
  z.strictObject({action:z.literal('entry'),id:z.uuid(),driverId:z.uuid(),kind:z.enum(['settlement','adjustment','payout']),

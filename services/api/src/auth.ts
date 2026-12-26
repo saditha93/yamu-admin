@@ -9,14 +9,14 @@ import { Database } from './database.js';
 
 export type Role = 'rider' | 'driver' | 'dispatcher';
 export type StaffScope='admin'|'dispatch'|'finance'|'support'|'verification';
-export type Actor = { id: string; role: Role; scope?:StaffScope };
+export type Actor = { id: string; role: Role; roles?: Role[]; scope?:StaffScope };
 const scopedRoutes:Record<Exclude<StaffScope,'admin'>,RegExp> = {
  dispatch:/^\/v1\/admin\/(?:trips(?:\/[^/]+\/(?:offers|sharing))?|drivers|broadcast|matching|schedules|pickup-policy|concurrent-rides)$/,
  finance:/^\/v1\/admin\/finance$/,
  support:/^\/v1\/admin\/(?:feedback|support|safety|privacy|riders)$/,
  verification:/^\/v1\/admin\/verifications(?:\/[^/]+\/(?:licence|registration|insurance))?$/,
 };
-export type ActorRequest = { actor: Actor; headers: { authorization?: string } };
+export type ActorRequest = { actor: Actor; headers: { authorization?: string; 'x-yamu-role'?: string } };
 
 @Injectable()
 export class AccountGuard implements CanActivate {
@@ -59,11 +59,15 @@ export class AccountGuard implements CanActivate {
   async canActivate(context: ExecutionContext) {
     const request=context.switchToHttp().getRequest<ActorRequest>();
     const {subject,assurance}=await this.authenticate(request);
-    const result = await this.db.pool.query<Actor>(
-      'SELECT a.id,a.role,s.scope FROM yamu.accounts a LEFT JOIN yamu.staff_access s ON s.account_id=a.id AND s.enabled WHERE a.id=$1 AND a.enabled', [subject],
+    const result = await this.db.pool.query<Actor & { roles: Role[] | null }>(
+      'SELECT a.id,a.role,a.roles,s.scope FROM yamu.accounts a LEFT JOIN yamu.staff_access s ON s.account_id=a.id AND s.enabled WHERE a.id=$1 AND a.enabled', [subject],
     );
-    const actor = result.rows[0];
-    if (!actor) throw new ForbiddenException('This account is not enabled for rides.');
+    const row = result.rows[0];
+    if (!row) throw new ForbiddenException('This account is not enabled for rides.');
+    const roles: Role[] = Array.isArray(row.roles) && row.roles.length ? row.roles : [row.role];
+    const requested = request.headers['x-yamu-role']?.toLowerCase() as Role | undefined;
+    const activeRole: Role = requested && roles.includes(requested) ? requested : row.role;
+    const actor: Actor = { id: row.id, role: activeRole, roles, ...(row.scope ? { scope: row.scope } : {}) };
     if (actor.role === 'dispatcher' && assurance !== 'aal2') {
       throw new ForbiddenException('Verify a second factor for dispatch access.');
     }
@@ -121,7 +125,7 @@ export class MobileProfileController {
     const input=z.strictObject({name:z.string().trim().min(2).max(100).regex(/^[^\p{Cc}]+$/u)}).safeParse(body);
     if(!input.success) throw new BadRequestException('Enter a valid display name.');
     const result=await this.db.pool.query(
-      'UPDATE yamu.accounts SET display_name=$2 WHERE id=$1 AND enabled AND role=$3 RETURNING display_name AS name',
+      'UPDATE yamu.accounts SET display_name=$2 WHERE id=$1 AND enabled AND $3=ANY(roles) RETURNING display_name AS name',
       [actor.id,input.data.name,actor.role]);
     if(!result.rowCount) throw new ForbiddenException();
     return result.rows[0];

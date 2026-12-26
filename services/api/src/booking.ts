@@ -3,6 +3,7 @@ import { stripeCardEnabled } from './payments.js';
 import { lankaQrEnabled } from './lankaqr.js';
 import {discount} from './promotions.js';
 import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration } from './google-maps.js';
+import { analyzeSemanticQuery, rankSemanticResults, type SearchCandidate } from './semantic-search.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
 import { distance, price, type Pins, type Point, type Tariff } from './pricing.js';
@@ -47,7 +48,7 @@ const commissionClear = (driverId: string) => `(
   ) < COALESCE((SELECT (config->>'driverCommissionLimitLkr')::int FROM yamu.platform_settings WHERE id = 1), 1500) * 100
 )`;
 const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() - interval '5 minutes' AND r.auto_offer AND r.enabled
-  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND a.role='driver' AND ${eligible('a.id')} AND ${commissionClear('a.id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=a.id AND dc.category_code=q.category_code)
+  AND (q.map_details IS NULL OR r.map_enabled) AND a.enabled AND 'driver'=ANY(a.roles) AND ${eligible('a.id')} AND ${commissionClear('a.id')} AND EXISTS(SELECT FROM yamu.driver_checks dc WHERE dc.driver_id=a.id AND dc.category_code=q.category_code)
   AND NOT EXISTS (SELECT 1 FROM yamu.offers prior
     WHERE prior.trip_id=t.id AND prior.driver_id=p.driver_id)`;
 
@@ -190,7 +191,7 @@ export class Booking {
        JOIN yamu.accounts a ON a.id = p.driver_id
        LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
        WHERE p.captured_at > clock_timestamp() - interval '60 seconds'
-         AND a.enabled AND a.role = 'driver' AND ${eligible('a.id')} AND ${commissionClear('a.id')}
+         AND a.enabled AND 'driver' = ANY(a.roles) AND ${eligible('a.id')} AND ${commissionClear('a.id')}
          AND NOT EXISTS (SELECT 1 FROM yamu.trips t WHERE t.driver_id = a.id AND t.status IN ('assigned','arrived','in_progress'))
        LIMIT 40`,
     )).rows;
@@ -351,7 +352,7 @@ export class Booking {
   async creditRiderWallet(actor: Actor, riderId: string, input: { kind: 'topup' | 'refund' | 'adjustment'; amountMinor: number; note: string }) {
     this.requireRole(actor, 'dispatcher');
     const rider = await this.db.pool.query<{ id: string; displayName: string }>(
-      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND role = 'rider'`,
+      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND 'rider' = ANY(roles)`,
       [riderId],
     );
     if (!rider.rows[0]) throw new NotFoundException('Rider account not found.');
@@ -435,7 +436,7 @@ export class Booking {
        LEFT JOIN LATERAL (
          SELECT COALESCE(SUM(amount_minor), 0) AS paid_minor FROM yamu.driver_payouts WHERE driver_id = a.id
        ) p ON true
-       WHERE a.role = 'driver' AND (COALESCE(e.gross_minor, 0) > 0 OR COALESCE(p.paid_minor, 0) > 0)
+       WHERE 'driver' = ANY(a.roles) AND (COALESCE(e.gross_minor, 0) > 0 OR COALESCE(p.paid_minor, 0) > 0)
        ORDER BY GREATEST(0, COALESCE(e.gross_minor, 0) - COALESCE(p.paid_minor, 0)) DESC, a.display_name
        LIMIT 100`,
     )).rows;
@@ -454,7 +455,7 @@ export class Booking {
   async recordDriverPayout(actor: Actor, input: { driverId: string; amountMinor: number; reference: string }) {
     this.requireRole(actor, 'dispatcher');
     const drv = await this.db.pool.query<{ id: string; displayName: string }>(
-      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND role = 'driver'`,
+      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND 'driver' = ANY(roles)`,
       [input.driverId],
     );
     if (!drv.rows[0]) throw new NotFoundException('Driver account not found.');
@@ -474,11 +475,45 @@ export class Booking {
   async searchAddress(actor:Actor,address:string,routeId?:string) {
     this.requireRole(actor,'rider');
     await countRequest(this.db,actor.id,'maps');
-    if(!routeId)return addressSearch(this.db,address);
-    const area=(await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0];
-    if(!area)throw new ConflictException('This service area is unavailable.');
-    const results=await addressSearch(this.db,address,area);
-    return results.filter(point=>distance(area,point)<=area.radiusKm*1000).sort((a,b)=>distance(area,a)-distance(area,b));
+    const semantic = analyzeSemanticQuery(address);
+    const area = routeId
+      ? (await this.db.pool.query<{latitude:number;longitude:number;radiusKm:number}>(`SELECT pickup_lat AS latitude,pickup_lon AS longitude,radius_km AS "radiusKm" FROM yamu.service_routes WHERE id=$1 AND enabled AND map_enabled`,[routeId])).rows[0]
+      : undefined;
+    if (routeId && !area) throw new ConflictException('This service area is unavailable.');
+
+    const candidates: SearchCandidate[] = [];
+    // 1. Local semantic candidates: curated landmarks + recent named places in this area
+    if (routeId) {
+      const [lmRows, recentRows] = await Promise.all([
+        this.db.pool.query<{ name: string; category: string; latitude: number; longitude: number }>(
+          `SELECT name, category, latitude, longitude FROM yamu.pickup_landmarks WHERE route_id = $1 AND enabled = true LIMIT 50`,
+          [routeId],
+        ),
+        this.db.pool.query<{ label: string; latitude: number; longitude: number }>(
+          `SELECT DISTINCT ON (address_label) address_label AS label, latitude, longitude
+           FROM yamu.recent_places WHERE route_id = $1 AND address_label IS NOT NULL LIMIT 30`,
+          [routeId],
+        ).catch(() => ({ rows: [] as { label: string; latitude: number; longitude: number }[] })),
+      ]);
+      for (const lm of lmRows.rows) {
+        candidates.push({ label: lm.name, category: lm.category, latitude: lm.latitude, longitude: lm.longitude });
+      }
+      for (const rp of recentRows.rows) {
+        candidates.push({ label: rp.label, category: 'recent', latitude: rp.latitude, longitude: rp.longitude });
+      }
+    }
+
+    // 2. Remote semantic/POI search (expanded intent query via Google Places/Geocoding + Nominatim fallback)
+    const remote = await addressSearch(this.db, semantic.expandedQuery, area).catch(() => []);
+    for (const r of remote) {
+      candidates.push({ ...r, ...(semantic.intentCategory ? { category: semantic.intentCategory } : {}) });
+    }
+    if (semantic.expandedQuery !== semantic.cleanQuery && remote.length < 3) {
+      const rawRemote = await addressSearch(this.db, semantic.cleanQuery, area).catch(() => []);
+      for (const r of rawRemote) candidates.push(r);
+    }
+
+    return rankSemanticResults(address, candidates, area, area?.radiusKm);
   }
 
   async googleUsage(actor:Actor) {
@@ -1006,7 +1041,7 @@ export class Booking {
         FROM yamu.accounts a
         LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
         LEFT JOIN yamu.driver_presence p ON p.driver_id = a.id AND p.captured_at > clock_timestamp() - interval '60 seconds'
-        WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
+        WHERE 'driver' = ANY(a.roles) AND a.enabled AND ${eligible('a.id')} ORDER BY a.display_name LIMIT 100`,
     )).rows;
   }
 
@@ -1072,7 +1107,7 @@ export class Booking {
             max(updated_at) AS last_ride_at
           FROM yamu.trips t WHERE t.rider_id = a.id
         ) s ON true
-        WHERE a.role = 'rider'
+        WHERE 'rider' = ANY(a.roles)
         ORDER BY s.last_ride_at DESC NULLS LAST, a.display_name
         LIMIT 200`,
     )).rows;
@@ -1081,7 +1116,7 @@ export class Booking {
   async setRiderStatus(actor: Actor, riderId: string, enabled: boolean, reason: string) {
     this.requireRole(actor, 'dispatcher');
     const updated = await this.db.pool.query<{ id: string; displayName: string; enabled: boolean }>(
-      `UPDATE yamu.accounts SET enabled = $2 WHERE id = $1 AND role = 'rider' RETURNING id, display_name AS "displayName", enabled`,
+      `UPDATE yamu.accounts SET enabled = $2 WHERE id = $1 AND 'rider' = ANY(roles) RETURNING id, display_name AS "displayName", enabled`,
       [riderId, enabled],
     );
     const rider = updated.rows[0];
@@ -1105,7 +1140,7 @@ export class Booking {
             AND EXISTS(SELECT FROM yamu.driver_presence WHERE driver_id=a.id AND captured_at>clock_timestamp()-interval '30 seconds') AS available
         FROM yamu.accounts a
         LEFT JOIN yamu.driver_checks dc ON dc.driver_id = a.id
-        WHERE a.role = 'driver' AND a.enabled AND ${eligible('a.id')}
+        WHERE 'driver' = ANY(a.roles) AND a.enabled AND ${eligible('a.id')}
           AND ($1::text IS NULL OR COALESCE(dc.category_code, 'standard') = $1)
         ORDER BY a.display_name LIMIT 200`,
       [input.categoryCode ?? null],
@@ -1164,7 +1199,7 @@ export class Booking {
   private async requireVerified(client: PoolClient, id: string) {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
     const result = await client.query(`SELECT 1 FROM yamu.accounts a WHERE a.id=$1 AND a.enabled
-      AND a.role='driver' AND ${eligible('a.id')}`,[id]);
+      AND 'driver'=ANY(a.roles) AND ${eligible('a.id')}`,[id]);
     if (!result.rowCount) throw new ConflictException('Driver and vehicle approval required.');
   }
 
@@ -1193,7 +1228,7 @@ export class Booking {
          FROM yamu.accounts a JOIN yamu.trips waiting ON waiting.id=$1
          WHERE waiting.updated_at > clock_timestamp()-interval '5 minutes'
          AND NOT EXISTS (SELECT FROM yamu.offers WHERE trip_id=$1 AND driver_id=$2 AND declined_at IS NOT NULL)
-         AND a.id = $2 AND a.role = 'driver' AND a.enabled
+         AND a.id = $2 AND 'driver' = ANY(a.roles) AND a.enabled
          AND NOT EXISTS (SELECT 1 FROM yamu.trips WHERE driver_id = a.id
            AND status IN ('assigned','arrived','in_progress')) RETURNING *`, [tripId, driverId],
       );

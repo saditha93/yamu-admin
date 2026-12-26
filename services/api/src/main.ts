@@ -1,5 +1,6 @@
 import { StaffController } from './staff.js';
-import { LankaQrWebhookController, PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
+import { LankaQrWebhookController, PayHereCallbackController, PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
+import { SmsAuthController } from './sms-auth.js';
 import { PrivacyController } from './privacy.js';
 import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
@@ -492,7 +493,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, PaymentsController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [StaffController, SmsAuthController, PaymentsController, PayHereCallbackController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
@@ -504,10 +505,11 @@ async function bootstrap() {
   }
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false, rawBody: true });
   app.useBodyParser('json', {limit:'3mb'});
+  app.useBodyParser('urlencoded', { extended: false, limit: '256kb' });
   app.getHttpAdapter().getInstance().disable('x-powered-by');
   app.enableShutdownHooks();
   const origins = process.env.CORS_ORIGIN?.split(',').map(origin => origin.trim()).filter(Boolean) ?? [];
-  app.enableCors({ origin: origins, allowedHeaders: ['Content-Type', 'Authorization'] });
+  app.enableCors({ origin: origins, allowedHeaders: ['Content-Type', 'Authorization', 'x-yamu-role'] });
   const port=process.env.PORT ?? 3000;
   if(environment==='local'&&!deployment) await app.listen(port,'127.0.0.1');
   else await app.listen(port);
