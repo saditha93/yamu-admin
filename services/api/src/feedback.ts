@@ -83,6 +83,38 @@ export class FeedbackController {
     return result.rows;
   }
 
+  @Get('earnings/monthly')
+  @Header('Cache-Control','private, no-store')
+  async monthlyEarnings(@Req() {actor}:ActorRequest) {
+    if (actor.role!=='driver') throw new ForbiddenException();
+    const rows=(await this.db.pool.query<{day:string;total:number;commission:number;net:number;rides:number}>(`
+      WITH days AS (
+        SELECT generate_series(
+          (now() AT TIME ZONE 'Asia/Colombo')::date - interval '29 days',
+          (now() AT TIME ZONE 'Asia/Colombo')::date,
+          interval '1 day'
+        )::date AS day
+      )
+      SELECT to_char(d.day,'YYYY-MM-DD') AS day,
+        coalesce(sum(c.fare_minor),0)::float8 AS total,
+        coalesce(sum(c.commission_minor),0)::float8 AS commission,
+        coalesce(sum(c.fare_minor - c.commission_minor),0)::float8 AS net,
+        count(c.trip_id)::int AS rides
+      FROM days d LEFT JOIN yamu.cash_receipts c
+        ON c.driver_id=$1 AND c.recorded_at >= d.day::timestamp AT TIME ZONE 'Asia/Colombo'
+        AND c.recorded_at < (d.day+1)::timestamp AT TIME ZONE 'Asia/Colombo'
+      GROUP BY d.day ORDER BY d.day`,[actor.id])).rows;
+    const monthTotal = rows.reduce((s, r) => s + r.total, 0);
+    const monthNet = rows.reduce((s, r) => s + r.net, 0);
+    const monthRides = rows.reduce((s, r) => s + r.rides, 0);
+    const csvLines = [
+      'Date,Rides,Gross LKR,Commission LKR,Net LKR',
+      ...rows.filter(r => r.rides > 0).map(r => `${r.day},${r.rides},${(r.total / 100).toFixed(2)},${(r.commission / 100).toFixed(2)},${(r.net / 100).toFixed(2)}`),
+      `TOTAL (30d),${monthRides},${(monthTotal / 100).toFixed(2)},${((monthTotal - monthNet) / 100).toFixed(2)},${(monthNet / 100).toFixed(2)}`,
+    ];
+    return { days: rows, monthTotal, monthNet, monthRides, statementCsv: csvLines.join('\n') };
+  }
+
   @Post('reviews')
   @HttpCode(200)
   async rate(@Req() {actor}:ActorRequest,@Body() body:unknown) {

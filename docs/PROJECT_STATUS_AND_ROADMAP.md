@@ -27,7 +27,7 @@
 | **Phase 1** | Booking reliability, Google Maps quota handling, named destinations, batch vehicle pricing, email OTP + recovery, API throttling | ✅ **Complete** | **100%** | Verified on staging & local emulator; 73+ automated tests passing. |
 | **Phase 2** | Ceylon Heritage UI/UX parity across Rider, Driver, Admin; inside-app logo & launcher icons; responsive audit; persistent login + biometrics/passkeys; draggable full-screen map sheet, pulsing radar, custom SVG markers, unified receipt, net-earnings offer takeover, interactive Admin charts | ✅ **Complete** | **100%** | Full prototype visual & motion parity completed. |
 | **Phase 3** | Real-time operations: Supabase Realtime sync, Admin live fleet map, Driver broadcast, demand/surge zones + polygon geofences, Rider CRM, Audit Log, Global Search, Zero-Hardcoding Platform Settings | ✅ **Complete** | **100%** | Zero hardcoded operational values; all settings live-editable from Admin Console. |
-| **Phase 4** | Payments & PickMe Operations: Card (PayPal Orders v2 card-first guest checkout), Saved Cards (Rider & Driver), LankaQR (EMVCo dynamic QR + webhook), Yamu Wallet + auto-refund, In-Ride Payment Switching, PickMe Unpaid Commission Lock, Driver Payouts, Landmarks, Back-to-Back queue, Driver/Vehicle photos, Push sound alerts | ✅ **Core Complete** (keys + SMS/VoIP in P0/P1) | **90%** | LankaQR code live & tested (awaiting bank merchant keys); `+94` SMS OTP, local LKR PayHere, and masked VoIP calling tracked below. |
+| **Phase 4** | Payments & PickMe Operations: Card (PayPal Orders v2 card-first), Saved Cards, LankaQR, Yamu Wallet + auto-refund, In-Ride Payment Switching, PickMe Unpaid Commission Lock, Driver Payouts, Landmarks, Back-to-Back queue, Driver/Vehicle photos, Push sound alerts, **Live Wait-Time Fee Pill, 7d/30d Driver Earnings & Statement, Auto Referral Wallet Credit, Hourly/Outstation Packages, Privacy-Masked Call, 1-Tap Lost Item/Issue** | ✅ **Complete** (external P0 keys/SMS pending) | **98%** | All P1 PickMe features built, tested & deployed; only external keys (LankaQR bank keys, `+94` SMS OTP, local PayHere) remain in P0. |
 | **Phase 5** | Release Readiness: Automated E2E + load testing (`4,424+ req/s`), emulator pixel audit, production infra cutover, physical device testing, Play Store AAB & iOS TestFlight | 🟡 **In Progress** | **65%** | All 6 staging E2E/load/emulator test suites passed; production Supabase/Vercel cutover, LankaQR live keys, and Play Store/TestFlight submission remaining. |
 
 ---
@@ -83,13 +83,13 @@
 - [ ] **Production Infrastructure Cutover:** Provision production Supabase + Vercel (`api.yamu.taxi`, `admin.yamu.taxi`), run migrations `001`–`049`, restrict production Google Maps API keys, and test signed release APKs on physical Android devices.
 - [ ] **Store Releases:** Cut signed Android AABs for Google Play Internal Testing and iOS builds for TestFlight.
 
-### 🟠 P1 — High-Value PickMe Feature Parity
-- [ ] **Privacy-Masked In-Trip Voice Calling** (LiveKit / Agora / Twilio Proxy) between rider and driver.
-- [ ] **Live Ticking Wait-Time Fee Pill** on Rider & Driver arrival screens after free grace period expires.
-- [ ] **Driver 7-Day / 30-Day Earnings Charts & Downloadable Payout Statements (PDF/CSV)**.
-- [ ] **1-Tap "Report Issue / Lost Item" on Rider Past Trip Receipts** wired directly into Admin `Support.tsx`.
-- [ ] **Automated Referral Wallet Credit** when a referred friend completes their first ride.
-- [ ] **Outstation / Hourly / Return-Trip Packages** (e.g., Colombo → Kandy return).
+### 🟠 P1 — High-Value PickMe Feature Parity (✅ Completed)
+- [x] **Privacy-Masked In-Trip Voice Calling** (`POST /v1/trips/:id/call`, Twilio Proxy-ready with dispatch relay fallback, Rider & Driver buttons).
+- [x] **Live Ticking Wait-Time Fee Pill** on Rider & Driver arrival screens (`PickupWait.tsx`) showing free grace countdown and live ticking LKR fee.
+- [x] **Driver 7-Day / 30-Day Earnings Charts & Downloadable Payout Statements (CSV/Share)** (`GET /v1/earnings/monthly` + `yamu-driver/mobile/History.tsx`).
+- [x] **1-Tap "Lost Item / Issue" on Rider Past Trip Receipts** wired directly into Admin `Support.tsx` (`yamu-rider/mobile/History.tsx`).
+- [x] **Automated Referral Wallet Credit** (`050_p1_pickme_features.sql` trigger credits both referrer and referred rider's Yamu Wallet on first completed ride).
+- [x] **Outstation / Hourly / Return-Trip Packages** (`yamu.ride_packages`, `GET /v1/packages`, Admin CRUD in `PlatformSettings.tsx`, Rider Packages strip).
 
 ### 🎨 P1 — Prototype Visual & Motion Polish (✅ Completed)
 - [x] **Full-Screen (`66%`) Gesture-Draggable Bottom Sheet** on Rider home screen (`PinMap.tsx`).

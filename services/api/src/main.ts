@@ -248,6 +248,32 @@ class BookingController {
     }), body));
   }
 
+  @Get('packages')
+  @Header('Cache-Control', 'private, no-store')
+  packages() { return this.booking.packages(); }
+
+  @Get('admin/packages')
+  @Header('Cache-Control', 'private, no-store')
+  adminPackages(@Req() { actor }: ActorRequest) { return this.booking.adminPackages(actor); }
+
+  @Post('admin/packages')
+  @HttpCode(200)
+  saveAdminPackage(@Req() { actor }: ActorRequest, @Body() body: unknown) {
+    return this.booking.adminPackages(actor, validate(z.strictObject({
+      id: z.uuid().optional(),
+      code: z.string().trim().min(2).max(32).optional(),
+      name: z.string().trim().min(3).max(80).optional(),
+      kind: z.enum(['hourly', 'outstation', 'airport']).optional(),
+      hours: z.int().min(1).max(72).optional(),
+      includedKm: z.int().min(5).max(1000).optional(),
+      extraKmMinor: z.int().min(0).max(500000).optional(),
+      baseFareMinor: z.int().min(10000).max(50000000).optional(),
+      categoryCode: z.string().trim().min(2).max(32).optional(),
+      description: z.string().trim().max(240).optional(),
+      enabled: z.boolean().optional(),
+    }), body));
+  }
+
   @Post('quotes')
   quote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const input=validate(z.strictObject({routeId:z.uuid(),compare:z.literal(true).optional(),categoryCode:categoryCode.optional()}),body);
@@ -442,6 +468,13 @@ class BookingController {
   switchPaymentMethod(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
     const { paymentMethod } = validate(z.strictObject({ paymentMethod: z.enum(['cash', 'card', 'lankaqr']) }), body);
     return this.booking.switchPaymentMethod(actor, validate(z.uuid(), id), paymentMethod);
+  }
+
+  @Post('trips/:id/call')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  maskedCall(@Req() { actor }: ActorRequest, @Param('id') id: string) {
+    return this.booking.maskedCall(actor, validate(z.uuid(), id));
   }
 
   @Post('trips/:id/:action')

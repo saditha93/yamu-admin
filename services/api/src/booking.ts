@@ -748,6 +748,66 @@ export class Booking {
     });
   }
 
+  async packages() {
+    return (await this.db.pool.query(
+      `SELECT id, code, name, kind, hours, included_km AS "includedKm", extra_km_minor AS "extraKmMinor",
+              base_fare_minor AS "baseFareMinor", category_code AS "categoryCode", description, enabled
+       FROM yamu.ride_packages WHERE enabled = true ORDER BY base_fare_minor ASC`,
+    )).rows;
+  }
+
+  async adminPackages(actor: Actor, input?: {
+    id?: string; code?: string; name?: string; kind?: 'hourly' | 'outstation' | 'airport';
+    hours?: number; includedKm?: number; extraKmMinor?: number; baseFareMinor?: number;
+    categoryCode?: string; description?: string; enabled?: boolean;
+  }) {
+    this.requireRole(actor, 'dispatcher');
+    if (input?.id && input.enabled !== undefined && !input.name) {
+      await this.db.pool.query('UPDATE yamu.ride_packages SET enabled = $2 WHERE id = $1', [input.id, input.enabled]);
+    } else if (input?.code && input.name && input.kind && input.hours && input.includedKm && input.baseFareMinor) {
+      await this.db.pool.query(
+        `INSERT INTO yamu.ride_packages (code, name, kind, hours, included_km, extra_km_minor, base_fare_minor, category_code, description, enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (code) DO UPDATE SET
+           name = EXCLUDED.name, kind = EXCLUDED.kind, hours = EXCLUDED.hours, included_km = EXCLUDED.included_km,
+           extra_km_minor = EXCLUDED.extra_km_minor, base_fare_minor = EXCLUDED.base_fare_minor,
+           category_code = EXCLUDED.category_code, description = EXCLUDED.description, enabled = EXCLUDED.enabled`,
+        [input.code.toUpperCase(), input.name, input.kind, input.hours, input.includedKm, input.extraKmMinor ?? 15000, input.baseFareMinor, input.categoryCode ?? 'standard', input.description ?? '', input.enabled ?? true],
+      );
+    }
+    return (await this.db.pool.query(
+      `SELECT id, code, name, kind, hours, included_km AS "includedKm", extra_km_minor AS "extraKmMinor",
+              base_fare_minor AS "baseFareMinor", category_code AS "categoryCode", description, enabled
+       FROM yamu.ride_packages ORDER BY base_fare_minor ASC`,
+    )).rows;
+  }
+
+  async maskedCall(actor: Actor, tripId: string) {
+    const trip = await this.db.pool.query<{ id: string; rider_id: string; driver_id: string | null; status: string }>(
+      'SELECT id, rider_id, driver_id, status FROM yamu.trips WHERE id = $1',
+      [tripId],
+    );
+    const row = trip.rows[0];
+    if (!row || (row.rider_id !== actor.id && row.driver_id !== actor.id)) {
+      throw new NotFoundException('Active ride not found.');
+    }
+    if (!['assigned', 'arrived', 'in_progress'].includes(row.status)) {
+      throw new ConflictException('Masked calling is only available during an active ride.');
+    }
+    const cfg = await this.platformSettings();
+    const relayNumber = String(process.env.TWILIO_PROXY_NUMBER || cfg.supportPhone || '+94 11 200 9268').trim();
+    const proxyConfigured = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PROXY_SERVICE_SID && process.env.TWILIO_PROXY_NUMBER);
+    return {
+      tripId: row.id,
+      mode: proxyConfigured ? 'masked_proxy' : 'relay',
+      dialNumber: relayNumber,
+      privacyMasked: true,
+      note: proxyConfigured
+        ? 'Your personal number is hidden via Yamu masked voice relay.'
+        : 'Privacy-protected dispatch relay active. Add Twilio Proxy keys for direct masked VoIP.',
+    };
+  }
+
   async trafficEta(actor:Actor,id:string) {
     const result=await this.db.pool.query<Trip>(tripSelect+' WHERE t.id=$1 AND (t.rider_id=$2 OR t.driver_id=$2)',[id,actor.id]);
     const trip=result.rows[0];

@@ -97,6 +97,69 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
           <button disabled={busy} className="primary">Save platform settings</button>
         </form>
       )}
+      <PackagesManager request={request} />
     </details>
+  );
+}
+
+type RidePackage = { id: string; code: string; name: string; kind: 'hourly' | 'outstation' | 'airport'; hours: number; includedKm: number; extraKmMinor: number; baseFareMinor: number; description: string; enabled: boolean };
+
+function PackagesManager({ request }: { request: <T>(path: string, body?: object) => Promise<T> }) {
+  const [items, setItems] = useState<RidePackage[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  async function load(body?: object) {
+    setBusy(true);
+    try {
+      const next = await request<RidePackage[]>('admin/packages', body);
+      setItems(next);
+      if (body) setMsg('Package saved.');
+    } finally { setBusy(false); }
+  }
+  useEffect(() => { void load(); }, []);
+  return (
+    <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+      <h3>Hourly &amp; Outstation Packages</h3>
+      <p>Configure fixed-hour city packages and outstation return trips shown in the Rider app.</p>
+      {msg && <p role="status">{msg}</p>}
+      <div style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+        {items.map(p => (
+          <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: 10, borderRadius: 10, border: '1px solid var(--border)' }}>
+            <div>
+              <strong>{p.name}</strong> ({p.code} · {p.kind}) — LKR {(p.baseFareMinor / 100).toFixed(0)} · {p.hours}h / {p.includedKm}km
+            </div>
+            <button type="button" className="secondary" disabled={busy} onClick={() => void load({ id: p.id, enabled: !p.enabled })}>
+              {p.enabled ? 'Disable' : 'Enable'}
+            </button>
+          </div>
+        ))}
+      </div>
+      <form className="receipt" onSubmit={e => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        void load({
+          code: String(f.get('code') || '').trim().toUpperCase(),
+          name: String(f.get('name') || '').trim(),
+          kind: String(f.get('kind') || 'hourly') as RidePackage['kind'],
+          hours: Number(f.get('hours') || 4),
+          includedKm: Number(f.get('includedKm') || 40),
+          extraKmMinor: Math.round(Number(f.get('extraKmLkr') || 150) * 100),
+          baseFareMinor: Math.round(Number(f.get('baseFareLkr') || 4500) * 100),
+          description: String(f.get('description') || '').trim(),
+          enabled: true,
+        });
+        e.currentTarget.reset();
+      }}>
+        <label>Code<input name="code" placeholder="AIRPORT_RT" required maxLength={32} /></label>
+        <label>Name<input name="name" placeholder="Airport Return Package" required maxLength={80} /></label>
+        <label>Type<select name="kind"><option value="hourly">Hourly</option><option value="outstation">Outstation</option><option value="airport">Airport</option></select></label>
+        <label>Hours<input name="hours" type="number" min="1" max="72" defaultValue="4" required /></label>
+        <label>Included km<input name="includedKm" type="number" min="5" max="1000" defaultValue="40" required /></label>
+        <label>Base fare (LKR)<input name="baseFareLkr" type="number" min="100" max="500000" defaultValue="4500" required /></label>
+        <label>Extra km rate (LKR)<input name="extraKmLkr" type="number" min="0" max="5000" defaultValue="150" required /></label>
+        <label>Description<input name="description" placeholder="Optional package summary" maxLength={240} /></label>
+        <button disabled={busy} className="secondary">Add / Update package</button>
+      </form>
+    </div>
   );
 }
