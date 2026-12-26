@@ -1,0 +1,6 @@
+# Local tooling & temporary files
+apps/downloads/
+supabase/.temp/
+.env
+.env.local
+.DS_Store
