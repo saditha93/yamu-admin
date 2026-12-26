@@ -25,7 +25,7 @@
 | Phase | Scope | Status | Completion | Notes |
 |---|---|---|---|---|
 | **Phase 1** | Booking reliability, Google Maps quota handling, named destinations, batch vehicle pricing, email OTP + recovery, API throttling | ✅ **Complete** | **100%** | Verified on staging & local emulator; 73+ automated tests passing. |
-| **Phase 2** | Ceylon Heritage UI/UX parity across Rider, Driver, Admin; inside-app logo & launcher icons; responsive audit; persistent login + biometrics/passkeys | ✅ **Complete** (minor motion polish in P1) | **95%** | All core screens built & responsive-tested; draggable full-screen map sheet & map radar overlay tracked in P1 Design Polish. |
+| **Phase 2** | Ceylon Heritage UI/UX parity across Rider, Driver, Admin; inside-app logo & launcher icons; responsive audit; persistent login + biometrics/passkeys; draggable full-screen map sheet, pulsing radar, custom SVG markers, unified receipt, net-earnings offer takeover, interactive Admin charts | ✅ **Complete** | **100%** | Full prototype visual & motion parity completed. |
 | **Phase 3** | Real-time operations: Supabase Realtime sync, Admin live fleet map, Driver broadcast, demand/surge zones + polygon geofences, Rider CRM, Audit Log, Global Search, Zero-Hardcoding Platform Settings | ✅ **Complete** | **100%** | Zero hardcoded operational values; all settings live-editable from Admin Console. |
 | **Phase 4** | Payments & PickMe Operations: Card (PayPal Orders v2 card-first guest checkout), Saved Cards (Rider & Driver), LankaQR (EMVCo dynamic QR + webhook), Yamu Wallet + auto-refund, In-Ride Payment Switching, PickMe Unpaid Commission Lock, Driver Payouts, Landmarks, Back-to-Back queue, Driver/Vehicle photos, Push sound alerts | ✅ **Core Complete** (keys + SMS/VoIP in P0/P1) | **90%** | LankaQR code live & tested (awaiting bank merchant keys); `+94` SMS OTP, local LKR PayHere, and masked VoIP calling tracked below. |
 | **Phase 5** | Release Readiness: Automated E2E + load testing (`4,424+ req/s`), emulator pixel audit, production infra cutover, physical device testing, Play Store AAB & iOS TestFlight | 🟡 **In Progress** | **65%** | All 6 staging E2E/load/emulator test suites passed; production Supabase/Vercel cutover, LankaQR live keys, and Play Store/TestFlight submission remaining. |
@@ -91,13 +91,13 @@
 - [ ] **Automated Referral Wallet Credit** when a referred friend completes their first ride.
 - [ ] **Outstation / Hourly / Return-Trip Packages** (e.g., Colombo → Kandy return).
 
-### 🎨 P1 — Prototype Visual & Motion Polish
-- [ ] **Full-Screen (`65–70%`) Gesture-Draggable Bottom Sheet** on Rider home screen.
-- [ ] **Pulsing Concentric Radar Rings Overlaid Directly on the Live Pickup Map** while searching for a driver.
-- [ ] **Custom Ceylon Heritage SVG Map Pins & Smoothly Rotated Vehicle Markers** (bearing interpolation).
-- [ ] **Driver Incoming Offer Full-Bleed Takeover** highlighting estimated **Net Take-Home (after commission)** alongside gross fare.
-- [ ] **Unified Rider Trip Completion Sheet** combining animated checkmark, driver photo, fare summary, star rating, and tip chips on one clean card.
-- [ ] **Interactive Revenue & Completion Charts** in Admin Analytics.
+### 🎨 P1 — Prototype Visual & Motion Polish (✅ Completed)
+- [x] **Full-Screen (`66%`) Gesture-Draggable Bottom Sheet** on Rider home screen (`PinMap.tsx`).
+- [x] **Pulsing Concentric Radar Rings Overlaid Directly on the Live Pickup Map** while searching for a driver (`GoogleMap.tsx`, `OpenMap.tsx`, `App.tsx`).
+- [x] **Custom Ceylon Heritage SVG Map Pins & Smoothly Rotated Vehicle Markers** (bearing interpolation on both Google Maps and OpenMap).
+- [x] **Driver Incoming Offer Full-Bleed Takeover** highlighting estimated **Net Take-Home (after commission)** alongside gross fare (`booking.ts` `commissionBps` + `yamu-driver/mobile/App.tsx`).
+- [x] **Unified Rider Trip Completion Sheet** combining animated checkmark, driver photo/plate, fare summary, star rating, and tip chips on one clean card (`yamu-rider/mobile/App.tsx`).
+- [x] **Interactive Revenue & Completion Charts** in Admin Analytics (`yamu-admin/apps/console/src/main.tsx`).
 
 ### 🟡 P2 — Post-Launch Scale
 - [ ] **Self-Hosted Sri Lanka OSRM Server** (`sri-lanka-latest.osm.pbf` Docker container, ~\$10–15/mo) to replace public `router.project-osrm.org` for high-volume fallback.

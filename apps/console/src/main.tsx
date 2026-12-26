@@ -592,13 +592,70 @@ function RideTrends({trips}:{trips:Trip[]}){
   </div>;
 }
 
+function InteractiveRevenueCharts({trips}:{trips:Trip[]}){
+  const [selectedIdx,setSelectedIdx]=useState<number>(6);
+  const days=Array.from({length:7},(_,i)=>{
+    const d=new Date(Date.now()-(6-i)*86400000);
+    const key=d.toISOString().slice(0,10);
+    const label=d.toLocaleDateString('en-LK',{weekday:'short',day:'numeric'});
+    let revenue=0,completed=0,cancelled=0;
+    for(const t of trips){
+      if((t.updatedAt||'').slice(0,10)===key){
+        if(t.status==='completed'){completed++;revenue+=t.fareMinor;}
+        else if(t.status==='cancelled'){cancelled++;}
+      }
+    }
+    return {key,label,revenue,completed,cancelled};
+  });
+  const maxRev=Math.max(10000,...days.map(d=>d.revenue));
+  const maxCnt=Math.max(1,...days.map(d=>d.completed+d.cancelled));
+  const active=days[selectedIdx]??days[6];
+  return <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(290px, 1fr))',gap:14}}>
+    <section className="surface matching" style={{padding:16}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:8,marginBottom:10}}>
+        <div><h2 style={{margin:0,fontSize:16}}>7-day revenue trend</h2><small style={{color:'var(--ink-secondary)'}}>{active.label}: <strong>{currency.format(active.revenue/100)}</strong> ({active.completed} rides)</small></div>
+      </div>
+      <svg viewBox="0 0 350 130" style={{width:'100%',height:140,display:'block'}} role="img" aria-label="7 day revenue bar chart">
+        {days.map((d,i)=>{
+          const h=Math.max(4,Math.round((d.revenue/maxRev)*88));
+          const x=i*48+12;
+          const isSel=i===selectedIdx;
+          return <g key={d.key} style={{cursor:'pointer'}} onMouseEnter={()=>setSelectedIdx(i)} onClick={()=>setSelectedIdx(i)}>
+            <rect x={x} y={100-h} width={30} height={h} rx={6} fill={isSel?'#E8A838':'#0F3D3E'} opacity={isSel?1:0.82}/>
+            <text x={x+15} y={118} textAnchor="middle" fontSize="10" fill="#536761" fontWeight={isSel?'700':'500'}>{d.label.split(' ')[0]}</text>
+          </g>;
+        })}
+      </svg>
+    </section>
+    <section className="surface matching" style={{padding:16}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:8,marginBottom:10}}>
+        <div><h2 style={{margin:0,fontSize:16}}>Daily completion vs cancellations</h2><small style={{color:'var(--ink-secondary)'}}>{active.label}: <strong style={{color:'#047857'}}>{active.completed} done</strong> · <strong style={{color:'#E11D48'}}>{active.cancelled} cancelled</strong></small></div>
+      </div>
+      <svg viewBox="0 0 350 130" style={{width:'100%',height:140,display:'block'}} role="img" aria-label="7 day completion vs cancellation chart">
+        {days.map((d,i)=>{
+          const compH=Math.round((d.completed/maxCnt)*88);
+          const cancH=Math.round((d.cancelled/maxCnt)*88);
+          const x=i*48+12;
+          const isSel=i===selectedIdx;
+          return <g key={d.key} style={{cursor:'pointer'}} onMouseEnter={()=>setSelectedIdx(i)} onClick={()=>setSelectedIdx(i)}>
+            {cancH>0&&<rect x={x} y={100-compH-cancH} width={30} height={cancH} rx={4} fill="#E11D48" opacity={isSel?1:0.78}/>}
+            {compH>0&&<rect x={x} y={100-compH} width={30} height={compH} rx={4} fill="#10B981" opacity={isSel?1:0.85}/>}
+            {compH===0&&cancH===0&&<rect x={x} y={96} width={30} height={4} rx={2} fill="#D5DDD9"/>}
+            <text x={x+15} y={118} textAnchor="middle" fontSize="10" fill="#536761" fontWeight={isSel?'700':'500'}>{d.label.split(' ')[0]}</text>
+          </g>;
+        })}
+      </svg>
+    </section>
+  </div>;
+}
+
 function Analytics({trips}:{trips:Trip[]}){
   const completed=trips.filter(trip=>trip.status==='completed');
   const cancelled=trips.filter(trip=>trip.status==='cancelled');
   const active=trips.length-completed.length-cancelled.length;
   const totalRevenueMinor=completed.reduce((sum,t)=>sum+t.fareMinor,0);
   const cashRevenueMinor=completed.filter(t=>(t.paymentMethod??'cash')==='cash').reduce((sum,t)=>sum+t.fareMinor,0);
-  const cardRevenueMinor=completed.filter(t=>t.paymentMethod==='card').reduce((sum,t)=>sum+t.fareMinor,0);
+  const cardRevenueMinor=completed.filter(t=>t.paymentMethod==='card'||t.paymentMethod==='lankaqr'||t.paymentMethod==='wallet').reduce((sum,t)=>sum+t.fareMinor,0);
   const totalTipsMinor=completed.reduce((sum,t)=>sum+(t.tipMinor??0),0);
   const totalDiscountsMinor=completed.reduce((sum,t)=>sum+(t.discountMinor??0),0);
   const completionRate=trips.length?Math.round((completed.length/trips.length)*100):0;
@@ -627,9 +684,10 @@ function Analytics({trips}:{trips:Trip[]}){
     <div className="kpi-grid">
       <article className="surface kpi-card"><span>Completion rate</span><strong>{completionRate}%</strong><small>{completed.length} of {trips.length} rides</small></article>
       <article className="surface kpi-card"><span>Gross ride revenue</span><strong>{currency.format(totalRevenueMinor/100)}</strong><small>Avg {currency.format(avgFareMinor/100)} / ride</small></article>
-      <article className="surface kpi-card"><span>Cash vs PayPal / Card</span><strong>{currency.format(cashRevenueMinor/100)}</strong><small>Online: {currency.format(cardRevenueMinor/100)}</small></article>
+      <article className="surface kpi-card"><span>Cash vs Online / Card / QR</span><strong>{currency.format(cashRevenueMinor/100)}</strong><small>Online: {currency.format(cardRevenueMinor/100)}</small></article>
       <article className="surface kpi-card"><span>Driver tips &amp; discounts</span><strong>{currency.format(totalTipsMinor/100)}</strong><small>Promo discounts: {currency.format(totalDiscountsMinor/100)}</small></article>
     </div>
+    <InteractiveRevenueCharts trips={trips}/>
     <RideTrends trips={trips}/>
     {!!trips.length&&<SectionTabs id="analytics-views" label="Analytics views" tabs={[
       {label:'Ride outcomes',icon:'chart',content:<section className="surface matching analytics-chart">
