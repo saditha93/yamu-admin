@@ -3,20 +3,25 @@
 **Last Updated:** 2026-12-26 (Sri Lanka Time)  
 **Brand:** Ceylon Heritage (`#0F3D3E` Teal · `#E8A838` Amber · `#FBF8F3` Ivory)  
 **Staging Environment:**
-- **API:** `https://api-staging.yamu.taxi` (`/health` → `{"status":"ok"}`)
+- **API:** `https://api-staging.yamu.taxi` (`/health` → `{"status":"ok"}`, `/v1/auth/sms/config` → `200 OK`)
 - **Admin Console:** `https://admin-staging.yamu.taxi`
-- **APK Downloads:** `https://downloads.yamu.taxi/rider.apk` · `https://downloads.yamu.taxi/driver.apk`
-- **Supabase Staging Project:** `onbmbkmoukooltyaiarv` (`ap-south-1`, migrations `001`–`049` applied)
+- **Direct Staging APKs:** `https://downloads.yamu.taxi/rider.apk` · `https://downloads.yamu.taxi/driver.apk`
+- **Google Play Internal Testing (Live · Auto-Published via GitHub Actions):**
+  - **Yamu (Rider)** (`taxi.yamu.rider.staging`): https://play.google.com/apps/internaltest/4698963270989294322
+  - **Yamu Driver** (`taxi.yamu.driver.staging`): https://play.google.com/apps/internaltest/4701705456851433500
+  - **Active Internal Testers (`Yamu Internal Testers`, 6 users):** `Uvacabsbd@gmail.com`, `leelemano65@gmail.com`, `lotuspathme@gmail.com`, `maheshashanka84@gmail.com`, `roshanjayalath01@gmail.com`, `tmsaditha@gmail.com`
+- **Supabase Staging Project:** `onbmbkmoukooltyaiarv` (`ap-south-1`, migrations `001`–`052` applied)
+- **P0 Activation & Launch Guide:** See [P0_ACTIVATION_AND_LAUNCH_CHECKLIST.md](./P0_ACTIVATION_AND_LAUNCH_CHECKLIST.md)
 
 ---
 
 ## 1. Live Deployment Snapshot (`origin/staging`)
 
-| Repository | Branch / Commit | Latest Staging APK Tag / Deploy | CI Status |
+| Repository | Branch / Commit | Distribution / CI Pipeline | Status |
 |---|---|---|---|
-| `saditha93/yamu-admin` (API + Admin Console) | `staging` (`4534eae`) | Vercel Staging Auto-Deploy (`api-staging` & `admin-staging`) | ✅ Live |
-| `saditha93/yamu-rider` (Expo Android/iOS) | `staging` (`384f218`) | `apk-staging-lankaqr-384f218` | ✅ CI Green · APK Building |
-| `saditha93/yamu-driver` (Expo Android/iOS) | `staging` (`f308742`) | `apk-staging-commission-f308742` | ✅ CI Green · APK Building |
+| `saditha93/yamu-admin` (API + Admin Console) | `staging` (`8c1fabb`) | Vercel Staging Auto-Deploy (`api-staging` & `admin-staging`) + Migrations `001`–`052` | ✅ Live & Verified |
+| `saditha93/yamu-rider` (Expo Android/iOS) | `staging` (`b965646`) | Direct APK (`downloads.yamu.taxi/rider.apk`) + Auto-Published Google Play Internal Testing (`Run 51941452932`) | ✅ Live on Google Play |
+| `saditha93/yamu-driver` (Expo Android/iOS) | `staging` (`89c142d`) | Direct APK (`downloads.yamu.taxi/driver.apk`) + Auto-Published Google Play Internal Testing (`Run 51941460197`) | ✅ Live on Google Play |
 
 ---
 
@@ -24,38 +29,48 @@
 
 | Phase | Scope | Status | Completion | Notes |
 |---|---|---|---|---|
-| **Phase 1** | Booking reliability, Google Maps quota handling, named destinations, batch vehicle pricing, email OTP + recovery, API throttling | ✅ **Complete** | **100%** | Verified on staging & local emulator; 73+ automated tests passing. |
-| **Phase 2** | Ceylon Heritage UI/UX parity across Rider, Driver, Admin; inside-app logo & launcher icons; responsive audit; persistent login + biometrics/passkeys; draggable full-screen map sheet, pulsing radar, custom SVG markers, unified receipt, net-earnings offer takeover, interactive Admin charts | ✅ **Complete** | **100%** | Full prototype visual & motion parity completed. |
+| **Phase 1** | Booking reliability, Google Maps quota handling, named destinations, batch vehicle pricing, email OTP + recovery, API throttling | ✅ **Complete** | **100%** | Verified on staging & local emulator; automated tests passing. |
+| **Phase 2** | Ceylon Heritage UI/UX parity across Rider, Driver, Admin; inside-app logo & launcher icons; responsive audit; persistent login + biometrics/passkeys; draggable 66% full-screen map sheet, pulsing radar, custom SVG markers, unified receipt, net-earnings offer takeover, animated Daily Quest bar, interactive Admin charts | ✅ **Complete** | **100%** | Full prototype visual & motion parity verified on real emulator & physical phones. |
 | **Phase 3** | Real-time operations: Supabase Realtime sync, Admin live fleet map, Driver broadcast, demand/surge zones + polygon geofences, Rider CRM, Audit Log, Global Search, Zero-Hardcoding Platform Settings | ✅ **Complete** | **100%** | Zero hardcoded operational values; all settings live-editable from Admin Console. |
-| **Phase 4** | Payments & PickMe Operations: Card (PayPal Orders v2 card-first), Saved Cards, LankaQR, Yamu Wallet + auto-refund, In-Ride Payment Switching, PickMe Unpaid Commission Lock, Driver Payouts, Landmarks, Back-to-Back queue, Driver/Vehicle photos, Push sound alerts, **Live Wait-Time Fee Pill, 7d/30d Driver Earnings & Statement, Auto Referral Wallet Credit, Hourly/Outstation Packages, Privacy-Masked Call, 1-Tap Lost Item/Issue** | ✅ **Complete** (external P0 keys/SMS pending) | **98%** | All P1 PickMe features built, tested & deployed; only external keys (LankaQR bank keys, `+94` SMS OTP, local PayHere) remain in P0. |
-| **Phase 5** | Release Readiness: Automated E2E + load testing (`4,424+ req/s`), emulator pixel audit, production infra cutover, physical device testing, Play Store AAB & iOS TestFlight | 🟡 **In Progress** | **65%** | All 6 staging E2E/load/emulator test suites passed; production Supabase/Vercel cutover, LankaQR live keys, and Play Store/TestFlight submission remaining. |
+| **Phase 4** | Payments, Auth & PickMe Parity: Cash, Card (PayPal Orders v2 + **PayHere LKR** code ready), Saved Cards, LankaQR, Yamu Wallet + auto-refund, In-Ride Payment Switching, PickMe Unpaid Commission Lock, Driver Payouts, Landmarks, Back-to-Back queue, Driver/Vehicle photos, Push sound alerts, Live Wait-Time Fee Pill, 7d/30d Driver Earnings & CSV Statement, Auto Referral Wallet Credit, Hourly/Outstation Packages, Privacy-Masked Call, 1-Tap Lost Item/Issue, **OTP Clipboard Auto-Paste**, **Automatic GPS Pickup + Semantic Destination Search**, **Dual-Role Same-Email (Rider + Driver)**, **Text.lk `+94` SMS OTP code ready** | ✅ **Code Complete** (External P0 keys pending) | **100% code** | All P0 + P1 code is deployed to staging; Text.lk, PayHere, and LankaQR safely stay dormant until you paste their keys into Vercel Env Vars. |
+| **Phase 5** | Release Readiness: Automated E2E + load testing (`4,424+ req/s`), **24 Worst-Case & Chaos QA scenarios (24/24 passed)**, Google Play Console Internal Testing live + **GitHub Actions Play Auto-Upload**, physical device testing, Play Store Public Production approval, production infra cutover, iOS TestFlight | 🟡 **In Progress** | **82%** | Internal Testing & CI/CD auto-publishing are 100% live; remaining items are P0 external keys, Play Store Closed→Production review, and production domain/DB cutover. |
 
 ---
 
-## 3. Complete Summary of What We Built
+## 3. Complete Summary of What We Built & Deployed
 
 ### A. Rider App (`yamu-rider`)
-- **Authentication:** 6-digit Email OTP + Password + Persistent Login + Biometric Unlock + Passkeys + English / Sinhala / Tamil language selector.
-- **Map & Booking:** Google Maps with automatic 5-second failover to OpenMap (OSRM/Nominatim/Leaflet, no third-party overlay badges); nearby online drivers + pickup ETA; single-route batch pricing across vehicle categories (`Tuk / Flex / Standard / Van`); 1-tap Quick Pickup Landmarks; up to 3 intermediate stops; live in-trip route editor; scheduled rides; guest booking (up to 3 concurrent rides).
-- **Payments:**
-  - **Cash**, **Card** (requires adding a saved card first; PayPal Orders v2 card-first guest checkout behind the scenes — zero "PayPal" branding shown), **LankaQR** (in-ride scannable EMVCo PNG QR + exact LKR reference), and **Yamu Wallet** (instant atomic debit + automatic cancel refund).
-  - **In-Ride Payment Switching:** Rider can switch between Cash, Card (gated on having a saved card), and LankaQR at any time while a ride is active and unpaid.
-- **Safety & Post-Trip:** 4-digit Pickup PIN (5-attempt lockout), Driver Portrait & Vehicle Photos on arrival card, SOS + live GPS sharing, trusted contacts, in-app trip chat, pick-up/arrival push sound alerts, 1-tap rebook, receipt + star rating + dynamic tip chips.
+- **Authentication & Accounts:**
+  - **Dual-Role Same-Email Support (`052_multi_role_accounts.sql`):** The exact same email can register and log into **both** Yamu Rider and Yamu Driver seamlessly (`x-yamu-role: rider` header + `roles text[]`).
+  - 6-digit Email OTP (with **Clipboard Auto-Paste & 1-Tap Paste** via `expo-clipboard`) + Password + Persistent Login + Biometric Unlock + Passkeys + **`+94` SMS OTP UI** (auto-activates when Text.lk keys are added) + English / Sinhala / Tamil language selector.
+- **Map, Auto-Pickup & Semantic Search:**
+  - **Automatic GPS Pickup:** Automatically requests foreground location on mount, acquires live GPS fix, sets & centers pickup pin, and focuses the drop-off search box.
+  - **Advanced Semantic Destination Search (`semantic-search.ts`):** Typo-tolerant fuzzy + Sri Lanka synonym/intent search (e.g., `"elal staton"` → `Ella Railway Station`, `"nearest hosp"` → `Badulla General Hospital`), 2-char 350ms debounced search across Google & OpenMap, plus 1-tap Intent Chips (Hospital, Train, Bus Stand, Airport, etc.).
+  - **Google Maps + Keyless OpenMap Fallback:** Automatic 5-second failover to OpenMap (OSRM + Nominatim + keyless ArcGIS World Street Map tiles, zero third-party badges); gesture-draggable 66% bottom sheet; pulsing radar rings during driver search; custom SVG pins & bearing-rotated vehicles; nearby drivers + ETA; batch vehicle pricing (`Tuk / Flex / Standard / Van`); Hourly/Outstation packages; Quick Pickup Landmarks; up to 3 stops; live route editor; scheduled & guest rides (up to 3 concurrent slots).
+- **Payments & Post-Trip:**
+  - **Cash**, **Card** (saved-card gate; PayHere LKR ready when keys added, PayPal Orders v2 card-first active fallback — zero gateway branding shown), **LankaQR**, and **Yamu Wallet** (instant debit, auto-refund, auto referral credit).
+  - **In-Ride Payment Switching** (`POST /v1/trips/:id/payment-method`) while active & unpaid.
+  - **Live Ticking Wait-Time Fee Pill** (`PickupWait.tsx`), **Privacy-Masked Calling** (`POST /v1/trips/:id/call`), Driver Portrait & Vehicle Photos, 4-digit Pickup PIN, SOS + live GPS sharing, in-app chat, push sound alerts, unified trip completion receipt (star rating + tip chips), and **1-Tap Lost Item / Issue** reporting.
 
 ### B. Driver App (`yamu-driver`)
-- **Cockpit & Dispatch:** Always-visible map with Today's Earnings pill, surge zone indicators, verified partner badge, Daily Quest progress card, document expiry warnings, "On My Way" destination filter, and Back-to-Back next-ride queue.
-- **Incoming Offers & Trip Flow:** PickMe-style heads-up push alerts with custom sound/vibration, countdown ring, road km/min, payment badge (`Cash / Card / LankaQR / Wallet`), decline reason selector, 4-stage trip stepper, auto-submit 4-digit Pickup PIN, Google Maps turn-by-turn deep-link.
-- **Driver Profile, Photos & Commission Rules:**
+- **Authentication & Accounts:** Same-email dual-role support (`x-yamu-role: driver`), Email OTP with clipboard auto-paste, Password, Biometrics, Passkeys, and `+94` SMS OTP UI (activates with Text.lk keys).
+- **Cockpit & Dispatch:** Always-visible map with Today's Earnings pill, surge zone indicators, verified partner badge, **Animated Daily Quest shimmer bar**, document expiry warnings, "On My Way" destination filter, and Back-to-Back next-ride queue.
+- **Incoming Offers & Trip Flow:** High-contrast full-bleed incoming offer card hoisted above map showing **Estimated Net Take-Home (after commission)**, PickMe-style heads-up push sound/vibration alerts, countdown ring, decline reason selector, 4-stage trip stepper, live wait-time fee pill, privacy-masked calling, auto-submit 4-digit Pickup PIN, and Google Maps turn-by-turn deep-link.
+- **Earnings, Photos & Commission Rules:**
+  - **7-Day / 30-Day Earnings Charts & CSV Statement Share** (`GET /v1/earnings/monthly`).
   - Driver portrait & vehicle photo upload (visible to Rider on arrival and Admin during KYC).
-  - PickMe-style **Commission & Payout Card** registration in Profile.
-  - **PickMe Unpaid Commission Lock:** When unpaid commission reaches the Admin-configured LKR limit, incoming rides are automatically hidden and offer acceptance is blocked; a clear **Rides hidden · Commission due** banner appears with 1-tap **Pay Commission Now** using the driver's registered card.
-  - **LankaQR:** Driver can display the trip's dynamic LankaQR on their own phone for the rider to scan and confirm receipt.
+  - PickMe-style **Commission & Payout Card** registration + **Unpaid Commission Lock** (hides rides when unpaid commission ≥ Admin LKR limit until settled via 1-tap card payment).
+  - Dynamic **LankaQR** display for rider scan & receipt confirmation.
 
 ### C. Admin Console & NestJS API (`yamu-admin`)
 - **Operations & Security:** Staff MFA (`aal2`) + RBAC + Custom Roles, Unified Audit Log, Global Quick Search, Real-time Supabase sync (`yamu:sync:dispatch`).
-- **Fleet & Pricing:** Live Fleet Map (`<60s` GPS), Dynamic Surge (`1.0x–2.0x`) with 1-click rollback, Custom Polygon Geofence Zones, Pricing Plans & Vehicle Categories CRUD, Quick Pickup Landmarks CRUD, Promotions & Schedules.
-- **Finance & CRM:** Driver Commission Ledger & Settlements (with red **Rides Hidden (Unpaid)** indicator), Driver Online-Ride Payout Runs (`Payouts.tsx`, displaying each driver's registered payout card), Rider CRM with Wallet Credits & Suspend/Reactivate, MFA-gated PayPal/Stripe Refunds, Audited Driver Broadcasts.
-- **Zero-Hardcoding Platform Settings (`PlatformSettings.tsx`):** Daily quest target/bonus, doc expiry warning days, rider tip presets, nearby radar radius, PayPal LKR/USD FX override (`0 = auto live FX`), support phone/email, emergency Police/Ambulance numbers, offer expiry seconds, ride search timeout, **Driver unpaid commission limit (LKR)**, live announcement banner, and OpenMap fallback toggle.
+- **Fleet, Pricing & Packages:** Live Fleet Map (`<60s` GPS), Dynamic Surge (`1.0x–2.0x`), Custom Polygon Geofence Zones, Pricing Plans, Vehicle Categories, **Hourly/Outstation Packages CRUD**, Quick Pickup Landmarks CRUD, Promotions & Schedules.
+- **Finance, Analytics & CRM:** Interactive 7-day Revenue & Completion charts, Driver Commission Ledger & Unpaid Lock Badge, Driver Online-Ride Payout Runs, Rider CRM (Wallet Credits & Suspend/Reactivate), MFA-gated Refunds, Support/Lost-Item queue, Audited Driver Broadcasts, and **Zero-Hardcoding Platform Settings**.
+
+### D. Automated CI/CD & Google Play Console Pipeline
+- **Google Cloud Service Account:** `yamu-play-upload@yamu-taxi-app.iam.gserviceaccount.com` on project `yamu-taxi-app` with `androidpublisher.googleapis.com` enabled.
+- **Google Play Console (`8948559293315963463`):** Service account active (never expires) with account-wide **Release apps to testing tracks** and **Manage testing tracks and edit tester lists** permissions.
+- **GitHub Actions Auto-Publish:** `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` secret configured on both `saditha93/yamu-rider` and `saditha93/yamu-driver`. Every push to `staging` automatically builds the signed `.aab` (`arm64-v8a,armeabi-v7a`, auto-incrementing `versionCode`) and publishes directly to **Google Play Internal Testing** via `r0adkll/upload-google-play@v1`.
 
 ---
 
@@ -63,43 +78,42 @@
 
 | # | Decision | Rationale & Guardrails |
 |---|---|---|
-| **ADR-01** | **Google Maps Primary + OpenMap (OSRM/Nominatim/Leaflet) Automatic Fallback** | Keeps Google Maps accuracy while preventing quota lockouts. Automatic 5s failover. **Rule:** Never show "Google" or "OpenMap · OSM" attribution overlay badges inside the app map UI. |
-| **ADR-02** | **Clean "Card" UX Backed by PayPal Orders v2 (`landing_page: 'BILLING'`)** | Stripe is not publicly available in Sri Lanka. PayPal Orders v2 with `shipping_preference: 'NO_SHIPPING'` and dynamic LKR→USD FX powers global Visa/Mastercard checkout. **Rule:** Never display "PayPal" branding in Rider/Driver UI — always show **Card**. |
-| **ADR-03** | **Saved-Card Gate & In-Ride Payment Switching** | Matches PickMe/Uber UX: Card option is unavailable until the rider saves a card; active unpaid rides can switch between Cash, Card, and LankaQR (`POST /v1/trips/:id/payment-method`). |
-| **ADR-04** | **EMVCo Sri Lanka LankaQR Built-In (`049_lankaqr_payments.sql`)** | Generates spec-compliant dynamic LKR EMVCo QR payloads (`5303144`, `5802LK`, CRC-16/CCITT) + PNG base64 + HMAC-SHA256 webhook settlement (`POST /v1/webhooks/lankaqr`). Activates immediately once bank merchant env vars are added. |
-| **ADR-05** | **PickMe Driver Unpaid Commission Lock** | Drivers whose unpaid commission ≥ `driverCommissionLimitLkr` (Admin-configurable, default LKR 1,500) have incoming rides hidden and acceptance blocked until settled via registered card (`POST /v1/finance/settle-card`) or Admin settlement. |
-| **ADR-06** | **Email OTP + Biometrics/Passkeys First; `+94` SMS/WhatsApp OTP Next** | Enables immediate global & tourist demos without SMS gateway friction; SMS/WhatsApp OTP planned as P0 before Sri Lanka public launch. |
-| **ADR-07** | **Zero Hardcoding Policy** | All operational numbers, limits, contacts, quests, surge, FX overrides, and banners are stored in `yamu.platform_settings` and managed in Admin Console. |
-| **ADR-08** | **Mobile Stability Guardrails** | (1) On Android Fabric, render base64 `<Image>` directly without `position: 'relative', overflow: 'hidden'` wrappers. (2) On Expo SDK 54+, use `sound: true` (never `'default'`) for system notification sounds and keep `'yamu_offer.wav'` on Driver offer channel. (3) Guard `RNCWebViewModule` lazily via `TurboModuleRegistry.get`. |
+| **ADR-01** | **Google Maps Primary + Keyless OpenMap Fallback** | Uses Google Maps primary with 5s failover to OpenMap (OSRM + Nominatim + keyless ArcGIS World Street Map tiles — OSM tiles return 403 to mobile apps and CARTO requires a key). **Rule:** Never show map provider attribution badges inside the app UI. |
+| **ADR-02** | **Clean "Card" UX Backed by PayHere LKR (Primary when keys set) / PayPal Orders v2 (Fallback)** | Stripe is unavailable in Sri Lanka. PayHere provides native LKR Visa/Mastercard/FriMi/Genie checkout (`051_p0_sms_payhere.sql`, `payhere.ts`); PayPal Orders v2 with dynamic LKR→USD FX acts as automatic fallback. **Rule:** Always show **Card** (never "PayPal" or "PayHere" branding) in Rider/Driver UI. |
+| **ADR-03** | **Saved-Card Gate & In-Ride Payment Switching** | Matches PickMe/Uber UX: Card option requires saving a card first; active unpaid rides can switch between Cash, Card, and LankaQR (`POST /v1/trips/:id/payment-method`). |
+| **ADR-04** | **EMVCo Sri Lanka LankaQR Built-In (`049_lankaqr_payments.sql`)** | Generates spec-compliant dynamic LKR EMVCo QR payloads (`5303144`, `5802LK`, CRC-16/CCITT) + PNG + HMAC-SHA256 webhook settlement (`POST /v1/webhooks/lankaqr`). |
+| **ADR-05** | **PickMe Driver Unpaid Commission Lock** | Drivers whose unpaid commission ≥ `driverCommissionLimitLkr` (Admin-configurable, default LKR 1,500) have incoming rides hidden until settled via registered card or Admin settlement. |
+| **ADR-06** | **Dual-Role Same-Email Accounts (`052_multi_role_accounts.sql`)** | `yamu.accounts.roles text[]` + `x-yamu-role` header allows one verified email/phone to hold both `'rider'` and `'driver'` roles simultaneously while strictly isolating `'dispatcher'` staff access (`aal2` + DB role + staff scope). |
+| **ADR-07** | **Text.lk `+94` SMS OTP Alongside Email OTP (`051_p0_sms_payhere.sql`)** | Local Sri Lanka SMS delivery via Text.lk v3 API (`+94 7X XXX XXXX`), 5-attempt lockout, 5-min expiry, replay guard. Safely stays dormant (`enabled: false`) until `TEXTLK_API_TOKEN` + `TEXTLK_SENDER_ID` + `SUPABASE_SERVICE_ROLE_KEY` are added in Vercel. |
+| **ADR-08** | **Zero Hardcoding Policy** | All operational values (quests, limits, tips, contacts, surge, FX override, banners, packages) live in `yamu.platform_settings` / DB tables and are editable in Admin Console. |
+| **ADR-09** | **Mobile Stability Guardrails** | (1) On Android Fabric, render base64 `<Image>` directly without `position: 'relative', overflow: 'hidden'` wrappers. (2) On Expo SDK 54+, use `sound: true` for system sounds and `'yamu_offer.wav'` on Driver offer channel. (3) Guard `RNCWebViewModule` lazily via `TurboModuleRegistry.get`. |
 
 ---
 
-## 5. Master TODO List (What Is Left)
+## 5. Master TODO List (What Is Left Before Public Launch)
 
-### 🔴 P0 — Public Sri Lanka Launch Blockers
-- [ ] **Add Live LankaQR Bank Keys in Vercel** (`LANKAQR_MERCHANT_ID`, `LANKAQR_BANK_BIN`, `LANKAQR_MERCHANT_NAME`, `LANKAQR_MERCHANT_CITY`, `LANKAQR_WEBHOOK_SECRET`) and verify with a live Sri Lankan bank app scan.
-- [ ] **Sri Lanka `+94` Mobile Number + SMS / WhatsApp OTP** (Notify.lk / Dialog / Twilio) alongside Email OTP.
-- [ ] **Local LKR Card Gateway (PayHere / WebXPay / Cybersource)** with true card tokenization (MIT) for frictionless auto-charge at drop-off & driver commission auto-debit.
-- [ ] **Production Infrastructure Cutover:** Provision production Supabase + Vercel (`api.yamu.taxi`, `admin.yamu.taxi`), run migrations `001`–`049`, restrict production Google Maps API keys, and test signed release APKs on physical Android devices.
-- [ ] **Store Releases:** Cut signed Android AABs for Google Play Internal Testing and iOS builds for TestFlight.
+> **Full step-by-step activation & store checklist:** See [P0_ACTIVATION_AND_LAUNCH_CHECKLIST.md](./P0_ACTIVATION_AND_LAUNCH_CHECKLIST.md).
 
-### 🟠 P1 — High-Value PickMe Feature Parity (✅ Completed)
-- [x] **Privacy-Masked In-Trip Voice Calling** (`POST /v1/trips/:id/call`, Twilio Proxy-ready with dispatch relay fallback, Rider & Driver buttons).
-- [x] **Live Ticking Wait-Time Fee Pill** on Rider & Driver arrival screens (`PickupWait.tsx`) showing free grace countdown and live ticking LKR fee.
-- [x] **Driver 7-Day / 30-Day Earnings Charts & Downloadable Payout Statements (CSV/Share)** (`GET /v1/earnings/monthly` + `yamu-driver/mobile/History.tsx`).
-- [x] **1-Tap "Lost Item / Issue" on Rider Past Trip Receipts** wired directly into Admin `Support.tsx` (`yamu-rider/mobile/History.tsx`).
-- [x] **Automated Referral Wallet Credit** (`050_p1_pickme_features.sql` trigger credits both referrer and referred rider's Yamu Wallet on first completed ride).
-- [x] **Outstation / Hourly / Return-Trip Packages** (`yamu.ride_packages`, `GET /v1/packages`, Admin CRUD in `PlatformSettings.tsx`, Rider Packages strip).
+### 🔴 P0 — External Keys & Activation (Code Already Deployed & Tested)
+- [ ] **Activate Text.lk `+94` SMS OTP** — Add `TEXTLK_API_TOKEN`, `TEXTLK_SENDER_ID`, `SUPABASE_SERVICE_ROLE_KEY` in Vercel (`api-staging` & `api-prod`) and test live `+94` OTP login on phone.
+- [ ] **Activate PayHere Local LKR Card Gateway** — Add `PAYHERE_MERCHANT_ID`, `PAYHERE_MERCHANT_SECRET`, `PAYHERE_SANDBOX` (`true` for staging, `false` for prod) in Vercel, whitelist domain in PayHere Merchant Portal, and test LKR card checkout + IPN callback (`/v1/payments/payhere/notify`).
+- [ ] **Activate Live LankaQR Bank Keys** — Add `LANKAQR_MERCHANT_ID`, `LANKAQR_BANK_BIN`, `LANKAQR_MERCHANT_NAME`, `LANKAQR_MERCHANT_CITY`, `LANKAQR_WEBHOOK_SECRET` in Vercel and verify with a live Sri Lankan bank app scan.
 
-### 🎨 P1 — Prototype Visual & Motion Polish (✅ Completed)
-- [x] **Full-Screen (`66%`) Gesture-Draggable Bottom Sheet** on Rider home screen (`PinMap.tsx`).
-- [x] **Pulsing Concentric Radar Rings Overlaid Directly on the Live Pickup Map** while searching for a driver (`GoogleMap.tsx`, `OpenMap.tsx`, `App.tsx`).
-- [x] **Custom Ceylon Heritage SVG Map Pins & Smoothly Rotated Vehicle Markers** (bearing interpolation on both Google Maps and OpenMap).
-- [x] **Driver Incoming Offer Full-Bleed Takeover** highlighting estimated **Net Take-Home (after commission)** alongside gross fare (`booking.ts` `commissionBps` + `yamu-driver/mobile/App.tsx`).
-- [x] **Unified Rider Trip Completion Sheet** combining animated checkmark, driver photo/plate, fare summary, star rating, and tip chips on one clean card (`yamu-rider/mobile/App.tsx`).
-- [x] **Interactive Revenue & Completion Charts** in Admin Analytics (`yamu-admin/apps/console/src/main.tsx`).
+### 🔴 P0 — Google Play Store Public Production & Production Cutover
+- [ ] **Complete Play Console App Content & Store Listing** (for both `Yamu` and `Yamu Driver`): Privacy Policy URL, Data Safety form, App Access (demo reviewer credentials), Content Rating, Target Audience, App Icon (512×512), Feature Graphic (1024×500), Phone Screenshots (min 2 per app).
+- [ ] **Complete Play Store Closed Testing Requirement (Personal Developer Account):** Opt-in at least **12 testers** continuously for **14 days** on the Closed testing track before applying for Production access.
+- [ ] **Production Infrastructure Cutover:** Provision production Supabase project (`ap-south-1`), run migrations `001`–`052`, deploy production Vercel (`api.yamu.taxi`, `admin.yamu.taxi`), restrict production Google Maps API keys to production SHA-1/package IDs (`taxi.yamu.rider` / `taxi.yamu.driver`), and add production GitHub Secrets + Play Store apps for production package IDs.
+- [ ] **Physical Device Sign-Off:** Complete full end-to-end ride test on 2 real Android phones (same-email Rider+Driver login, auto-GPS pickup, semantic search, push alert sound, live wait-time pill, PayHere/LankaQR/Cash settlement, commission lock).
+- [ ] *(Optional)* **iOS TestFlight & App Store:** Configure Apple Developer account + EAS/GitHub Actions iOS build for `taxi.yamu.rider` and `taxi.yamu.driver`.
+
+### ✅ Completed Sprints (Archived Reference)
+- [x] **P1 PickMe Feature Parity (6/6):** Privacy-Masked Calling, Live Wait-Time Fee Pill, 7d/30d Driver Earnings & CSV Statement, 1-Tap Lost Item/Issue, Auto Referral Wallet Credit, Hourly/Outstation Packages.
+- [x] **Design & Prototype Polish Sprint (6/6):** Draggable 66% Rider map sheet, pulsing radar rings, custom SVG pins & rotated vehicles, Driver Net Take-Home offer takeover, unified completion receipt, interactive Admin Analytics charts.
+- [x] **24 Worst-Case & Chaos QA Scenarios (24/24 Passed):** Double-booking race, double-accept race, GPS spoofing/stale fixes, PIN lockout, commission lock bypass, offline Admin 320px resilience, emulator network-cut recovery.
+- [x] **UX & Auth Upgrades:** OTP Clipboard Auto-Paste, Automatic GPS Pickup + Semantic Destination Search, Dual-Role Same-Email Rider+Driver accounts, Google Play Internal Testing + Automated GitHub Actions Play Console publishing.
 
 ### 🟡 P2 — Post-Launch Scale
 - [ ] **Self-Hosted Sri Lanka OSRM Server** (`sri-lanka-latest.osm.pbf` Docker container, ~\$10–15/mo) to replace public `router.project-osrm.org` for high-volume fallback.
 - [ ] **SLIPS / CEFTS Bank Payout Batch CSV Export** from Admin `Payouts.tsx`.
 - [ ] **Automated Driver Cancellation / Decline Rate Cooling-Off Rules**.
+- [ ] **Twilio Proxy Live Numbers** for carrier-level masked calling (currently falls back cleanly to dispatch relay).
