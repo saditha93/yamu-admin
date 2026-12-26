@@ -1,5 +1,5 @@
 import { StaffController } from './staff.js';
-import { PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
+import { LankaQrWebhookController, PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
 import { PrivacyController } from './privacy.js';
 import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
@@ -435,6 +435,14 @@ class BookingController {
     return this.booking.tipTrip(actor,validate(z.uuid(),id),tipMinor);
   }
 
+  @Post('trips/:id/payment-method')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  switchPaymentMethod(@Req() { actor }: ActorRequest, @Param('id') id: string, @Body() body: unknown) {
+    const { paymentMethod } = validate(z.strictObject({ paymentMethod: z.enum(['cash', 'card', 'lankaqr']) }), body);
+    return this.booking.switchPaymentMethod(actor, validate(z.uuid(), id), paymentMethod);
+  }
+
   @Post('trips/:id/:action')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -450,7 +458,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, PaymentsController, PayPalCallbackController, StripeWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [StaffController, PaymentsController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

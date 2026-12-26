@@ -1,5 +1,6 @@
 import {countRequest} from './request-limit.js';
 import { stripeCardEnabled } from './payments.js';
+import { lankaQrEnabled } from './lankaqr.js';
 import {discount} from './promotions.js';
 import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration } from './google-maps.js';
 import { remember } from './places.js';
@@ -570,8 +571,8 @@ export class Booking {
     if (paymentMethod === 'card' && !stripeCardEnabled()) {
       throw new ConflictException('Stripe card payments are not configured yet. Use Cash for now.');
     }
-    if (paymentMethod === 'lankaqr') {
-      throw new ConflictException('LankaQR activates once domestic merchant settlement is configured. Use Cash, Card/PayPal, or Wallet.');
+    if (paymentMethod === 'lankaqr' && !lankaQrEnabled()) {
+      throw new ConflictException('LankaQR activates once your merchant ID (LANKAQR_MERCHANT_ID) is configured. Use Cash, Card, or Wallet.');
     }
     await this.expireSearches(actor.id);
     try {
@@ -694,6 +695,48 @@ export class Booking {
       await this.recordEvent(client,id,trip.version+1,actor.id,trip.status);
       await client.query('DELETE FROM yamu.trip_eta WHERE trip_id=$1',[id]);
       return this.snapshot(await this.get(id,client),actor);
+    });
+  }
+
+  async switchPaymentMethod(actor: Actor, id: string, paymentMethod: 'cash' | 'card' | 'lankaqr') {
+    this.requireRole(actor, 'rider');
+    if (paymentMethod === 'card' && !stripeCardEnabled()) {
+      throw new ConflictException('Card payments are not configured yet. Use Cash for now.');
+    }
+    if (paymentMethod === 'lankaqr' && !lankaQrEnabled()) {
+      throw new ConflictException('LankaQR is not active yet. Use Cash or Card.');
+    }
+    return this.db.transaction(async client => {
+      const trip = await this.get(id, client, true);
+      if (trip.rider_id !== actor.id) throw new NotFoundException('Ride not found.');
+      if (!['requested', 'assigned', 'arrived', 'in_progress'].includes(trip.status)) {
+        throw new ConflictException('Payment method can only be changed while a ride is active.');
+      }
+      if (trip.payment_status === 'paid' || trip.payment_method === 'wallet') {
+        throw new ConflictException('This ride is already paid.');
+      }
+      if (paymentMethod === 'card') {
+        const hasCard = await client.query(
+          'SELECT 1 FROM yamu.saved_payment_cards WHERE account_id = $1 AND active = true LIMIT 1',
+          [actor.id],
+        );
+        if (!hasCard.rowCount) {
+          throw new ConflictException('Add a payment card first before switching to Card.');
+        }
+      }
+      if (trip.payment_method === paymentMethod) return this.snapshot(trip, actor);
+      await client.query(
+        `UPDATE yamu.trip_payments SET status = 'failed', updated_at = clock_timestamp()
+         WHERE trip_id = $1 AND status = 'pending'`,
+        [id],
+      );
+      await client.query(
+        `UPDATE yamu.trips SET payment_method = $2, version = version + 1, updated_at = clock_timestamp()
+         WHERE id = $1`,
+        [id, paymentMethod],
+      );
+      await this.recordEvent(client, id, trip.version + 1, actor.id, trip.status);
+      return this.snapshot(await this.get(id, client), actor);
     });
   }
 

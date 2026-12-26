@@ -1,11 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get,
-  Header, Headers, HttpCode, NotFoundException, Param, Post, Query, Req, Res, UseGuards,
+  Header, Headers, HttpCode, NotFoundException, Param, Post, Query, Req, Res, ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { AccountGuard, ActorRequest } from './auth.js';
 import { Database } from './database.js';
+import { buildLankaQrPayload, lankaQrEnabled, renderLankaQrPngBase64 } from './lankaqr.js';
 
 function stripeBase() {
   return (process.env.STRIPE_API_BASE ?? 'https://api.stripe.com').replace(/\/$/, '');
@@ -283,7 +284,95 @@ export class PaymentsController {
       fxSource: fx.source,
       fxUpdatedAt: fx.updatedAt,
       cardEnabled: activeCardProvider() !== null,
+      lankaQrEnabled: lankaQrEnabled(),
     };
+  }
+
+  @Post('payments/trips/:id/lankaqr')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async createLankaQr(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
+    if (!lankaQrEnabled()) {
+      throw new ConflictException('LankaQR is not configured yet. Add LANKAQR_MERCHANT_ID to enable.');
+    }
+    const id = z.uuid().safeParse(rawId);
+    if (!id.success) throw new BadRequestException('Invalid ride id.');
+    const trip = (await this.db.pool.query<{
+      id: string; rider_id: string; driver_id: string | null; status: string; payment_method: string;
+      fare_minor: number; tip_minor: number;
+    }>(
+      `SELECT t.id, t.rider_id, t.driver_id, t.status, t.payment_method,
+              GREATEST(0, COALESCE(rev.fare_minor, q.fare_minor) + t.waiting_minor - q.discount_minor)::int AS fare_minor,
+              COALESCE(t.tip_minor, 0)::int AS tip_minor
+       FROM yamu.trips t
+       JOIN yamu.quotes q ON q.id = t.quote_id
+       LEFT JOIN yamu.route_revisions rev ON rev.id = t.route_revision_id
+       WHERE t.id = $1`, [id.data],
+    )).rows[0];
+    if (!trip || (actor.role !== 'dispatcher' && actor.id !== trip.rider_id && actor.id !== trip.driver_id)) {
+      throw new NotFoundException('Ride not found.');
+    }
+    if (trip.status === 'cancelled') throw new ConflictException('Cannot pay for a cancelled ride.');
+    const amountMinor = trip.fare_minor + trip.tip_minor;
+    if (amountMinor < 100) throw new ConflictException('Invalid ride fare for LankaQR.');
+
+    const reference = 'YAMU-' + trip.id.replace(/-/g, '').slice(0, 8).toUpperCase();
+    const merchantName = (process.env.LANKAQR_MERCHANT_NAME ?? 'Yamu Taxi').trim();
+    const qrPayload = buildLankaQrPayload({ amountMinor, reference });
+    const qrImageBase64 = await renderLankaQrPngBase64(qrPayload);
+
+    const saved = (await this.db.pool.query<{ status: string }>(
+      `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, status, qr_payload, updated_at)
+       VALUES ($1, $2, 'lankaqr', $3, $4, 'LKR', 'pending', $5, clock_timestamp())
+       ON CONFLICT (trip_id) DO UPDATE SET
+         provider = CASE WHEN yamu.trip_payments.status = 'paid' THEN yamu.trip_payments.provider ELSE 'lankaqr' END,
+         session_id = CASE WHEN yamu.trip_payments.status = 'paid' THEN yamu.trip_payments.session_id ELSE EXCLUDED.session_id END,
+         amount_minor = CASE WHEN yamu.trip_payments.status = 'paid' THEN yamu.trip_payments.amount_minor ELSE EXCLUDED.amount_minor END,
+         qr_payload = CASE WHEN yamu.trip_payments.status = 'paid' THEN yamu.trip_payments.qr_payload ELSE EXCLUDED.qr_payload END,
+         updated_at = clock_timestamp()
+       RETURNING status`,
+      [trip.id, trip.rider_id, reference, amountMinor, qrPayload],
+    )).rows[0];
+
+    return {
+      provider: 'lankaqr',
+      tripId: trip.id,
+      reference,
+      amountMinor,
+      currency: 'LKR',
+      merchantName,
+      qrPayload,
+      qrImageBase64,
+      status: saved.status,
+    };
+  }
+
+  @Post('payments/trips/:id/lankaqr/confirm')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async confirmLankaQr(@Req() { actor }: ActorRequest, @Param('id') rawId: string, @Body() body: unknown) {
+    const id = z.uuid().safeParse(rawId);
+    if (!id.success) throw new BadRequestException('Invalid ride id.');
+    const parsed = z.strictObject({ bankReference: z.string().trim().max(120).optional() }).safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException('Invalid confirmation details.');
+    const trip = (await this.db.pool.query<{ id: string; driver_id: string | null }>(
+      'SELECT id, driver_id FROM yamu.trips WHERE id = $1', [id.data],
+    )).rows[0];
+    if (!trip || (actor.role !== 'dispatcher' && actor.id !== trip.driver_id)) {
+      throw new ForbiddenException('Only the assigned driver or dispatch can confirm LankaQR receipt.');
+    }
+    const updated = await this.db.pool.query(
+      `UPDATE yamu.trip_payments
+       SET status = 'paid',
+           payment_intent_id = COALESCE($2, payment_intent_id, session_id),
+           paid_at = COALESCE(paid_at, clock_timestamp()),
+           updated_at = clock_timestamp()
+       WHERE trip_id = $1 AND provider = 'lankaqr'
+       RETURNING status, paid_at AS "paidAt"`,
+      [trip.id, parsed.data.bankReference?.trim() || null],
+    );
+    if (!updated.rowCount) throw new ConflictException('Generate the LankaQR code first.');
+    return { tripId: trip.id, status: updated.rows[0].status, paidAt: updated.rows[0].paidAt };
   }
 
   @Get('payments/trips/:id')
@@ -675,6 +764,43 @@ export class StripeWebhookController {
       );
     }
 
+    return { received: true };
+  }
+}
+
+@Controller('v1/webhooks/lankaqr')
+export class LankaQrWebhookController {
+  constructor(private readonly db: Database) {}
+
+  @Post()
+  @HttpCode(200)
+  async handle(
+    @Req() req: { rawBody?: Buffer; body?: unknown },
+    @Headers('x-lankaqr-signature') signature?: string,
+  ) {
+    const secret = process.env.LANKAQR_WEBHOOK_SECRET?.trim();
+    if (!secret) throw new ServiceUnavailableException('LankaQR webhook is not configured.');
+    const raw = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+    const expected = createHmac('sha256', secret).update(raw).digest('hex');
+    const provided = (signature ?? '').trim().toLowerCase();
+    if (!provided || provided.length !== expected.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(provided))) {
+      throw new BadRequestException('Invalid LankaQR webhook signature.');
+    }
+    const payload = req.body as { status?: string; reference?: string; tripId?: string; transactionId?: string };
+    if (payload?.status?.toUpperCase() === 'PAID' || payload?.status?.toUpperCase() === 'SUCCESS') {
+      const tripId = z.uuid().safeParse(payload.tripId).success ? payload.tripId : null;
+      const ref = typeof payload.reference === 'string' ? payload.reference.trim() : null;
+      await this.db.pool.query(
+        `UPDATE yamu.trip_payments
+         SET status = 'paid',
+             payment_intent_id = COALESCE($1, payment_intent_id),
+             paid_at = COALESCE(paid_at, clock_timestamp()),
+             updated_at = clock_timestamp()
+         WHERE provider = 'lankaqr'
+           AND (($2::uuid IS NOT NULL AND trip_id = $2) OR ($3::text IS NOT NULL AND session_id = $3))`,
+        [payload.transactionId ?? null, tripId, ref],
+      );
+    }
     return { received: true };
   }
 }
