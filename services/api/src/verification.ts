@@ -155,6 +155,16 @@ export class VerificationController {
     for(const key of names) docs.push(await clean(a[key]));
     return this.db.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actor.id]);
+      const prereq = (await c.query<{ has_profile: boolean; has_vehicle: boolean; has_card: boolean }>(
+        `SELECT
+          EXISTS(SELECT 1 FROM yamu.driver_photos WHERE driver_id=$1 AND profile_photo IS NOT NULL) AS has_profile,
+          EXISTS(SELECT 1 FROM yamu.driver_photos WHERE driver_id=$1 AND vehicle_photo IS NOT NULL) AS has_vehicle,
+          EXISTS(SELECT 1 FROM yamu.saved_cards WHERE account_id=$1) AS has_card`,
+        [actor.id],
+      )).rows[0];
+      if (!prereq?.has_profile || !prereq?.has_vehicle || !prereq?.has_card) {
+        throw new BadRequestException('Upload your driver portrait photo, vehicle photo, and save a card before submitting for approval.');
+      }
       const result=await c.query(`INSERT INTO yamu.driver_checks AS old
         (driver_id,full_name,plate,vehicle,colour,licence_until,insurance_until,licence,registration,insurance,category_code)
         SELECT $1,$2,$3,$4,$5,$6::date,$7::date,$8,$9,$10,coalesce($11,'standard')
@@ -175,7 +185,11 @@ export class VerificationController {
   @Header('Cache-Control','private, no-store')
   async queue(@Req() {actor}:ActorRequest) {
     if(actor.role!=='dispatcher') throw new ForbiddenException();
-    return (await this.db.pool.query(`SELECT ${fields},a.display_name AS "account",(SELECT name FROM yamu.vehicle_categories WHERE code=v.category_code) AS "categoryName"
+    return (await this.db.pool.query(`SELECT ${fields},a.display_name AS "account",
+      (SELECT name FROM yamu.vehicle_categories WHERE code=v.category_code) AS "categoryName",
+      EXISTS(SELECT 1 FROM yamu.driver_photos dp WHERE dp.driver_id=v.driver_id AND dp.profile_photo IS NOT NULL) AS "hasProfilePhoto",
+      EXISTS(SELECT 1 FROM yamu.driver_photos dp WHERE dp.driver_id=v.driver_id AND dp.vehicle_photo IS NOT NULL) AS "hasVehiclePhoto",
+      EXISTS(SELECT 1 FROM yamu.saved_cards sc WHERE sc.account_id=v.driver_id) AS "hasCard"
       FROM yamu.driver_checks v JOIN yamu.accounts a ON a.id=v.driver_id
       ORDER BY (v.status='pending') DESC,v.updated_at DESC`)).rows;
   }
@@ -209,6 +223,18 @@ export class VerificationController {
         const id=found.rows[0]?.driver_id;
         if(!id) throw new ConflictException('This review changed. Refresh the list.');
         await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
+        if (action === 'approved') {
+          const prereq = (await c.query<{ has_profile: boolean; has_vehicle: boolean; has_card: boolean }>(
+            `SELECT
+              EXISTS(SELECT 1 FROM yamu.driver_photos WHERE driver_id=$1 AND profile_photo IS NOT NULL) AS has_profile,
+              EXISTS(SELECT 1 FROM yamu.driver_photos WHERE driver_id=$1 AND vehicle_photo IS NOT NULL) AS has_vehicle,
+              EXISTS(SELECT 1 FROM yamu.saved_cards WHERE account_id=$1) AS has_card`,
+            [id],
+          )).rows[0];
+          if (!prereq?.has_profile || !prereq?.has_vehicle || !prereq?.has_card) {
+            throw new BadRequestException('Cannot approve driver until driver portrait photo, vehicle photo, and a saved card are on file.');
+          }
+        }
         const changed=await c.query(`UPDATE yamu.driver_checks SET status=$2,reason=nullif($3,''),revision=gen_random_uuid(),updated_at=clock_timestamp()
           WHERE revision=$1 AND status=$4 AND ($2<>'approved' OR least(licence_until,insurance_until)>=${today})
           RETURNING revision`,[revision,action,reason,from]);
