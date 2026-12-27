@@ -3,7 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import {AccountGuard,type ActorRequest} from './auth.js';
 import {Database} from './database.js';
-const scope=z.enum(['dispatch','finance','support','verification']);
+const scope=z.enum(['admin','dispatch','finance','support','verification']);
 const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 
 @Controller('v1')
@@ -42,9 +42,9 @@ export class StaffController {
   }else{
    await this.db.transaction(async client=>{
     const updated=input.action==='scope'
-      ? await client.query("UPDATE yamu.staff_access SET scope=$2 WHERE account_id=$1 AND scope<>'admin' RETURNING account_id",[input.id,input.scope])
-      : await client.query("UPDATE yamu.staff_access SET enabled=$2 WHERE account_id=$1 AND scope<>'admin' RETURNING account_id",[input.id,input.enabled]);
-    if(!updated.rowCount)throw new ConflictException('Administrator access cannot be changed here.');
+      ? await client.query("UPDATE yamu.staff_access SET scope=$2 WHERE account_id=$1 AND account_id<>$3 RETURNING account_id",[input.id,input.scope,actor.id])
+      : await client.query("UPDATE yamu.staff_access SET enabled=$2 WHERE account_id=$1 AND account_id<>$3 RETURNING account_id",[input.id,input.enabled,actor.id]);
+    if(!updated.rowCount)throw new ConflictException('You cannot modify your own administrator access here.');
     await client.query("INSERT INTO yamu.staff_access_events(actor_id,target_id,action,detail) VALUES($1,$2,$3,$4)",[actor.id,input.id,input.action==='scope'?'scope changed':'access changed',input.action==='scope'?input.scope:String(input.enabled)]);
    });
   }
