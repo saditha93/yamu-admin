@@ -1,5 +1,6 @@
 # Local tooling & temporary files
 apps/downloads/
+apps/web/.vercel/
 supabase/.temp/
 .env
 .env.local
