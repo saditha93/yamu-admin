@@ -561,15 +561,47 @@ export class Booking {
           WHERE id=$1 AND enabled AND map_enabled FOR SHARE`, [input.routeId]);
       const area = routes.rows[0];
       if (!area) throw new ConflictException('Map bookings are unavailable for this area.');
-      const categories=(await client.query('SELECT code,name,multiplier FROM yamu.vehicle_categories WHERE ($1::text IS NULL OR code=$1) AND enabled ORDER BY multiplier,code FOR SHARE',[code])).rows;
+      const categories=(await client.query(
+        `SELECT code,name,multiplier,
+          first_km_included::float8 AS "firstKmIncluded",
+          first_km_minor AS "firstKmMinor",
+          extra_km_minor AS "extraKmMinor",
+          per_min_minor AS "perMinMinor",
+          min_fare_minor AS "minFareMinor"
+         FROM yamu.vehicle_categories
+         WHERE ($1::text IS NULL OR code=$1) AND enabled
+         ORDER BY sort_order,multiplier,code FOR SHARE`,
+        [code],
+      )).rows;
       if(!categories.length)throw new ConflictException('Select an available vehicle category.');
       const surge=(area.surgePercent??100)/100;
       const quotes=[];
       for(const category of categories){
+        const hasCustomTier = Number(category.firstKmMinor ?? 0) > 0 || Number(category.extraKmMinor ?? 0) > 0;
         const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100*surge,kmLkr:area.kmLkr*category.multiplier/100*surge};
         const baseline=price(area,input,tariff);
-        const breakdown = {...baseline,...road,distanceSource:'road',
-          fareMinor:baseline.baseMinor+Math.round(road.meters*baseline.perKmMinor/1000)};
+        let fareMinor: number;
+        let baseMinor = baseline.baseMinor;
+        let perKmMinor = baseline.perKmMinor;
+        let tierMeta: Record<string, unknown> = {};
+        if (hasCustomTier) {
+          const roadKm = (road.meters ?? 0) / 1000;
+          const firstKmIncluded = Number(category.firstKmIncluded ?? 1);
+          const firstKmMinor = Number(category.firstKmMinor ?? 0);
+          const extraKmMinor = Number(category.extraKmMinor ?? 0);
+          const perMinMinor = Number(category.perMinMinor ?? 0);
+          const minFareMinor = Number(category.minFareMinor ?? 0);
+          const extraKm = Math.max(0, roadKm - firstKmIncluded);
+          const durationMins = Math.max(0, (road.durationSeconds ?? 0) / 60);
+          const rawFare = Math.round((firstKmMinor + extraKm * extraKmMinor + durationMins * perMinMinor) * surge);
+          fareMinor = Math.max(minFareMinor, rawFare);
+          baseMinor = Math.round(firstKmMinor * surge);
+          perKmMinor = Math.round(extraKmMinor * surge);
+          tierMeta = { firstKmIncluded, firstKmMinor, extraKmMinor, perMinMinor, minFareMinor, pricingMode: 'tiered' };
+        } else {
+          fareMinor = baseline.baseMinor + Math.round(road.meters * baseline.perKmMinor / 1000);
+        }
+        const breakdown = {...baseline,...road,baseMinor,perKmMinor,distanceSource:'road',fareMinor,...tierMeta};
         const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
         const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
         const result = await client.query(

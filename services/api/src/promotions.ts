@@ -29,6 +29,24 @@ export async function discount(client:PoolClient,quoteId:string,riderId:string,p
 @UseGuards(AccountGuard)
 export class PromotionsController {
  constructor(private readonly db:Database){}
+ @Get('promotions/available')
+ @Header('Cache-Control','no-store')
+ async available(@Req(){actor}:ActorRequest){
+  if(actor.role!=='rider')throw new ForbiddenException();
+  const rows=(await this.db.pool.query(
+   `SELECT p.code,p.percent,p.fixed_minor AS "fixedMinor",p.expires_at AS "expiresAt",
+      p.first_ride AS "firstRide",p.category_code AS "categoryCode"
+    FROM yamu.promotions p
+    WHERE p.enabled AND p.owner_id IS NULL AND p.expires_at>clock_timestamp()
+      AND (SELECT count(*) FROM yamu.promotion_redemptions r JOIN yamu.trips t ON t.id=r.trip_id
+           WHERE r.code=p.code AND t.status<>'cancelled') < p.max_uses
+      AND (SELECT count(*) FROM yamu.promotion_redemptions r JOIN yamu.trips t ON t.id=r.trip_id
+           WHERE r.code=p.code AND r.rider_id=$1 AND t.status<>'cancelled') < p.per_rider
+    ORDER BY p.percent DESC, p.fixed_minor DESC, p.expires_at ASC LIMIT 8`,
+   [actor.id],
+  )).rows;
+  return rows;
+ }
  @Post('promotions/preview')
  @HttpCode(200)
  @Header('Cache-Control','no-store')
