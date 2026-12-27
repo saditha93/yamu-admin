@@ -138,7 +138,7 @@ export function AuditLog({ request }: { request: Request }) {
       )}
 
       {!events && !error ? (
-        <p className="empty">Loading audit events…</p>
+        <div className="dashboard-loading" role="status"><span aria-hidden="true" /><p>Loading audit events…</p></div>
       ) : !filtered.length ? (
         <p className="empty">No matching audit events.</p>
       ) : (

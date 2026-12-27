@@ -155,6 +155,7 @@ export function Promotions({request}:{request:<T>(path:string,body?:object)=>Pro
     {choicesError&&<p className="error" role="alert">Could not load vehicle categories or routes. Refresh the page before editing campaigns.</p>}
     {error&&<p className="error" role="alert">{error}</p>}
     {notice&&<p style={{padding:'10px 14px',borderRadius:10,background:'#E4F3EB',color:'#0F3D3E',fontWeight:700}}>{notice}</p>}
+    {!data&&!error&&<div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>Loading promotions…</p></div>}
 
     {/* Summary KPI Strip */}
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:10,marginBottom:16}}>

@@ -116,6 +116,7 @@ export function Categories({request}:{request:Request}){
     <p>Configure independent <strong>First km price</strong>, <strong>Extra km rate</strong>, <strong>Per-minute rate</strong>, <strong>Minimum fare</strong>, promo badges, and custom vehicle images for each category. Set First km &amp; Extra km to <code>0</code> to fall back to route multiplier %.</p>
     {error&&<p role="alert" className="error">{error}</p>}
     {savedNotice&&<p style={{padding:'10px 14px',borderRadius:10,background:'#E4F3EB',color:'#0F3D3E',fontWeight:700}}>{savedNotice}</p>}
+    {!data&&!error&&<div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>Loading vehicle categories…</p></div>}
 
     {/* Live Fare Simulator */}
     <div style={{background:'#FBF8F3',border:'1px solid #E5DFD3',borderRadius:14,padding:16,marginBottom:18}}>

@@ -96,7 +96,7 @@ export function Payouts({ request }: { request: <T>(path: string, body?: object)
       {status && <p role="status">{status}</p>}
 
       {!data && !error ? (
-        <p className="empty">Loading online-ride balances…</p>
+        <div className="dashboard-loading" role="status"><span aria-hidden="true" /><p>Loading online-ride balances…</p></div>
       ) : data && data.drivers.length === 0 ? (
         <p className="empty">No completed online-paid (Card/PayPal or Wallet) driver balances yet.</p>
       ) : (

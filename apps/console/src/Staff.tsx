@@ -154,6 +154,7 @@ export function Staff({request}:{request:Request}){
 
     {error&&<p className="error" role="alert" style={{margin:0}}>{error}</p>}
     {notice&&<p role="status" style={{margin:0,padding:'10px 14px',borderRadius:10,background:'#E4F3EB',color:'#0F3D3E',fontWeight:700}}>{notice}</p>}
+    {!data&&!error&&<div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>Loading staff &amp; roles…</p></div>}
 
     {/* Invite Admin / Staff Card */}
     <form className="receipt" style={{borderTop:'4px solid #0F3D3E',display:'grid',gap:12}} onSubmit={e=>void invite(e)}>

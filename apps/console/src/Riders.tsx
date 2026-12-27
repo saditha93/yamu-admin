@@ -132,7 +132,7 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
       {notice && <p role="status">{notice}</p>}
 
       {!rows && !error ? (
-        <p className="empty">Loading riders…</p>
+        <div className="dashboard-loading" role="status"><span aria-hidden="true" /><p>Loading riders…</p></div>
       ) : !shown.length ? (
         <p className="empty">No riders match this filter.</p>
       ) : (
