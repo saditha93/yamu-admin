@@ -20,11 +20,39 @@ type ActiveTripPin = {
   dropoff: string;
   categoryName?: string;
   mapDetails?: {
+    encodedPolyline?: string;
     pickup?: { latitude: number; longitude: number };
     dropoff?: { latitude: number; longitude: number };
   };
 };
 
+export function decodeRoute(value?:string):{latitude:number;longitude:number}[]|undefined{
+  if(!value)return;
+  const points:{latitude:number;longitude:number}[]=[];
+  let index=0,latitude=0,longitude=0;
+  function delta(){
+    let result=0,shift=0;
+    while(index<value!.length&&shift<=30){
+      const byte=value!.charCodeAt(index++)-63;
+      if(byte<0||byte>63)throw Error('Invalid route geometry');
+      result|=(byte&31)<<shift;
+      if(byte<32)return result&1?~(result>>1):result>>1;
+      shift+=5;
+    }
+    throw Error('Invalid route geometry');
+  }
+  try{
+    while(index<value.length){
+      latitude+=delta();longitude+=delta();
+      const point={latitude:latitude/1e5,longitude:longitude/1e5};
+      if(Math.abs(point.latitude)>90||Math.abs(point.longitude)>180)return;
+      points.push(point);
+    }
+    return points.length>1?points:undefined;
+  }catch{return;}
+}
+
+// Draw dashes by distance along the original route; preserve every bend.
 const categoryColors: Record<string, string> = {
   tuk: '#10B981',
   flex: '#0EA5E9',
@@ -45,6 +73,7 @@ function freshness(iso?: string | null) {
 
 export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: ActiveTripPin[] }) {
   const [category, setCategory] = useState('all');
+  const [mapViewMode, setMapViewMode] = useState<'normal' | 'satellite'>('normal');
   const [selectedId, setSelectedId] = useState<string>();
 
   const liveDrivers = useMemo(
@@ -82,7 +111,10 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
     [trips],
   );
 
-  // Compute bounding box from live coordinates (or default to Uva/Badulla-Ella corridor)
+  const paths=useMemo(()=>activeTripPins.map(t=>({
+    id:t.id,points:decodeRoute(t.mapDetails?.encodedPolyline)??[]
+  })),[activeTripPins]);
+
   const bounds = useMemo(() => {
     const pts: Array<{ lat: number; lng: number }> = [];
     for (const d of filteredDrivers) pts.push({ lat: d.latitude!, lng: d.longitude! });
@@ -90,20 +122,24 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
       if (t.mapDetails?.pickup) pts.push({ lat: t.mapDetails.pickup.latitude, lng: t.mapDetails.pickup.longitude });
       if (t.mapDetails?.dropoff) pts.push({ lat: t.mapDetails.dropoff.latitude, lng: t.mapDetails.dropoff.longitude });
     }
+    for(const path of paths)for(const point of path.points)pts.push({lat:point.latitude,lng:point.longitude});
     if (!pts.length) {
       return { minLat: 6.84, maxLat: 7.03, minLng: 80.98, maxLng: 81.12 };
     }
-    const lats = pts.map(p => p.lat);
-    const lngs = pts.map(p => p.lng);
-    const padLat = Math.max(0.025, (Math.max(...lats) - Math.min(...lats)) * 0.28);
-    const padLng = Math.max(0.025, (Math.max(...lngs) - Math.min(...lngs)) * 0.28);
+    let south=90,north=-90,west=180,east=-180;
+    for(const {lat,lng} of pts){
+      south=Math.min(south,lat);north=Math.max(north,lat);
+      west=Math.min(west,lng);east=Math.max(east,lng);
+    }
+    const padLat = Math.max(0.025, (north - south) * 0.28);
+    const padLng = Math.max(0.025, (east - west) * 0.28);
     return {
-      minLat: Math.min(...lats) - padLat,
-      maxLat: Math.max(...lats) + padLat,
-      minLng: Math.min(...lngs) - padLng,
-      maxLng: Math.max(...lngs) + padLng,
+      minLat: south - padLat,
+      maxLat: north + padLat,
+      minLng: west - padLng,
+      maxLng: east + padLng,
     };
-  }, [filteredDrivers, activeTripPins]);
+  }, [filteredDrivers, activeTripPins, paths]);
 
   const project = (lat: number, lng: number) => {
     const x = ((lng - bounds.minLng) / Math.max(0.001, bounds.maxLng - bounds.minLng)) * 100;
@@ -123,6 +159,13 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
           </small>
         </div>
         <div className="filters" role="group" aria-label="Filter fleet by category">
+          <button
+            type="button"
+            aria-pressed={mapViewMode === 'satellite'}
+            onClick={() => setMapViewMode(m => (m === 'normal' ? 'satellite' : 'normal'))}
+          >
+            {mapViewMode === 'satellite' ? 'Map' : 'Satellite'}
+          </button>
           {categories.map(code => {
             const count =
               code === 'all'
@@ -142,7 +185,20 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
         </div>
       </div>
 
-      <div className="fleet-map-canvas" role="region" aria-label="Geographic fleet view">
+      <div
+        className="fleet-map-canvas"
+        role="region"
+        aria-label="Geographic fleet view"
+        style={
+          mapViewMode === 'satellite'
+            ? {
+                background:
+                  'radial-gradient(circle at 25% 35%, rgba(16,185,129,0.22), transparent 44%), radial-gradient(circle at 75% 68%, rgba(232,168,56,0.18), transparent 46%), linear-gradient(155deg, #092622 0%, #123F36 52%, #0B2D28 100%)',
+                color: '#F8F5EE',
+              }
+            : undefined
+        }
+      >
         <svg className="fleet-map-grid" viewBox="0 0 100 50" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <pattern id="fleetGrid" width="10" height="10" patternUnits="userSpaceOnUse">
@@ -150,24 +206,13 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
             </pattern>
           </defs>
           <rect width="100" height="50" fill="url(#fleetGrid)" />
-          {activeTripPins.map(t => {
-            if (!t.mapDetails?.pickup || !t.mapDetails?.dropoff) return null;
-            const a = project(t.mapDetails.pickup.latitude, t.mapDetails.pickup.longitude);
-            const b = project(t.mapDetails.dropoff.latitude, t.mapDetails.dropoff.longitude);
-            return (
-              <line
-                key={t.id}
-                x1={a.x}
-                y1={a.y * 0.5}
-                x2={b.x}
-                y2={b.y * 0.5}
-                stroke="#0F3D3E"
-                strokeWidth="0.6"
-                strokeDasharray="1.8 1.4"
-                opacity="0.65"
-              />
-            );
-          })}
+          {paths.map(({id,points})=>points.length>1&&(
+            <polyline key={id} fill="none" stroke="#0F3D3E" strokeWidth="0.6" strokeLinejoin="round"
+              strokeDasharray="1.8 1.4" opacity="0.65" points={points.map(point=>{
+                const p=project(point.latitude,point.longitude);
+                return p.x+','+p.y*0.5;
+              }).join(' ')}/>
+          ))}
         </svg>
 
         {activeTripPins.map(t => {
