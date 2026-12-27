@@ -687,3 +687,37 @@ p.empty {
     padding: 14px;
   }
 }
+
+
+/* === Shopify Polaris-Inspired Polish === */
+body {
+  background: #F4F2EC;
+}
+.admin-topbar {
+  background: #FFFFFF;
+  border-bottom: 1px solid #E2DDD2;
+  box-shadow: 0 1px 2px rgba(15, 61, 62, 0.04);
+}
+.surface,
+.surface.matching {
+  background: #FFFFFF;
+  border: 1px solid #E2DDD2;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(15, 61, 62, 0.05);
+}
+.kpi-card {
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.kpi-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 61, 62, 0.08);
+}
+button.primary {
+  border-radius: 10px;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 61, 62, 0.14);
+}
+button.secondary {
+  border-radius: 10px;
+  font-weight: 600;
+}

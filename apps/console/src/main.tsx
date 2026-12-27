@@ -6,6 +6,7 @@ import { PlatformSettings } from './PlatformSettings';
 import { Payouts } from './Payouts';
 import { BackupAuthenticator } from './BackupAuthenticator';
 import {Staff,type StaffScope} from './Staff';
+import {CommandPalette,type CommandItem} from './CommandPalette';
 import { Privacy } from './Privacy';
 import {Promotions} from './Promotions';
 import {ConcurrentRides} from './ConcurrentRides';
@@ -26,7 +27,7 @@ import './heritage.css';
 import './style.css';
 
 type TripStatus = 'requested' | 'assigned' | 'arrived' | 'in_progress' | 'completed' | 'cancelled';
-type Trip = {originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; tipMinor?: number; paymentMethod?: 'cash' | 'lankaqr' | 'card' | 'wallet'; paymentStatus?: 'pending' | 'paid' | 'failed' | 'refunded'; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
+type Trip = {refundSupported?:boolean;originalFareMinor?:number;discountMinor?:number; waitingMinor?:number;cancellationMinor?:number;arrivedAt?:string; guestName?: string; categoryCode?:string;categoryName?:string; pickupAt?:string; declinedDrivers?: { id: string; name: string }[]; cancellationReason?: string; searchUntil?: string; pickupIdentity?: { name: string; plate: string; colour: string; vehicle: string }; completedStops?:number; mapDetails?: { stops?:{latitude:number;longitude:number}[]; distanceSource?:string; pickup?:{latitude:number;longitude:number}; dropoff?:{latitude:number;longitude:number}; meters: number; baseMinor: number; perKmMinor: number }; id: string; pickup: string; dropoff: string; fareMinor: number; tipMinor?: number; paymentMethod?: 'cash' | 'lankaqr' | 'card' | 'wallet'; paymentStatus?: 'pending' | 'paid' | 'failed' | 'refunded'; cashRecordedAt: string | null; status: TripStatus; updatedAt: string; version: number };
 type Driver = FleetDriver;
 const statuses: Record<TripStatus, string> = {
   requested: 'Waiting for driver', assigned: 'Driver assigned', arrived: 'At pickup',
@@ -731,6 +732,17 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
   const [driverId, setDriverId] = useState('');
   const [page,setPage]=useState(1);
   const [search,setSearch]=useState('');
+  const [cmdOpen,setCmdOpen]=useState(false);
+  useEffect(()=>{
+    const onKey=(e:KeyboardEvent)=>{
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){
+        e.preventDefault();
+        setCmdOpen(v=>!v);
+      }
+    };
+    window.addEventListener('keydown',onKey);
+    return()=>window.removeEventListener('keydown',onKey);
+  },[]);
   const [filter, setFilter] = useState<'all' | 'waiting'>('all');
   const [refresh, setRefresh] = useState(0);
   const [sending, setSending] = useState(false);
@@ -859,7 +871,7 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
               <input
                 type="search"
                 aria-label="Global quick search"
-                placeholder="Search rides, drivers, plates, riders…"
+                placeholder="Search rides, drivers, plates… (⌘K)"
                 value={search}
                 onChange={e=>{
                   setSearch(e.target.value);
@@ -878,10 +890,55 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
                     else { window.location.hash = 'riders'; }
                   }
                 }}
-                style={{width:'100%',padding:'8px 34px 8px 36px',borderRadius:'12px',border:'1.5px solid var(--border)',background:'#FBF8F3',fontSize:'13.5px',color:'#172626',outline:'none'}}
+                style={{width:'100%',padding:'8px 54px 8px 36px',borderRadius:'12px',border:'1.5px solid var(--border)',background:'#FBF8F3',fontSize:'13.5px',color:'#172626',outline:'none'}}
               />
-              {!!search&&<button type="button" aria-label="Clear search" onClick={()=>setSearch('')} style={{position:'absolute',right:'8px',border:'none',background:'transparent',color:'#526666',cursor:'pointer',fontSize:'16px',lineHeight:1,padding:'4px'}}>×</button>}
+              {search
+                ? <button type="button" aria-label="Clear search" onClick={()=>setSearch('')} style={{position:'absolute',right:'8px',border:'none',background:'transparent',color:'#526666',cursor:'pointer',fontSize:'16px',lineHeight:1,padding:'4px'}}>×</button>
+                : <button type="button" aria-label="Open command palette" onClick={()=>setCmdOpen(true)} style={{position:'absolute',right:'8px',border:'1px solid #D6CFC2',background:'#fff',color:'#526666',cursor:'pointer',fontSize:'11px',fontWeight:700,borderRadius:'6px',padding:'2px 6px'}}>⌘K</button>}
             </div>
+            <CommandPalette
+              open={cmdOpen}
+              onClose={()=>setCmdOpen(false)}
+              items={[
+                ...pages.map((p): CommandItem => ({
+                  id: 'nav-' + p,
+                  group: 'Navigation',
+                  title: dispatchTitles[p],
+                  subtitle: `Open ${dispatchTitles[p]} section`,
+                  onSelect: () => { window.location.hash = p; },
+                })),
+                ...(data?.drivers ?? []).slice(0, 8).map((d): CommandItem => ({
+                  id: 'drv-' + d.id,
+                  group: 'Drivers',
+                  title: d.displayName,
+                  subtitle: `${d.plate || 'No plate'} · ${d.online ? 'Online' : 'Offline'}`,
+                  badge: d.available ? 'Available' : undefined,
+                  onSelect: () => { setSearch(d.displayName); window.location.hash = 'drivers'; },
+                })),
+                ...trips.slice(0, 6).map((t): CommandItem => ({
+                  id: 'trip-' + t.id,
+                  group: 'Live Rides',
+                  title: `${locationLabel(t.pickup, 'Pickup')} → ${locationLabel(t.dropoff, 'Dropoff')}`,
+                  subtitle: `${statuses[t.status]} · LKR ${(t.fareMinor / 100).toFixed(0)}`,
+                  badge: t.categoryName ?? 'Standard',
+                  onSelect: () => { setSelectedId(t.id); window.location.hash = 'rides'; },
+                })),
+                {
+                  id: 'act-refresh',
+                  group: 'Quick Actions',
+                  title: 'Refresh all live dispatch data',
+                  subtitle: 'Sync latest trips, drivers, and KPIs',
+                  onSelect: () => setRefresh(v => v + 1),
+                },
+                {
+                  id: 'act-export',
+                  group: 'Quick Actions',
+                  title: 'Export rides report (CSV)',
+                  subtitle: 'Download current trips table as CSV',
+                  onSelect: () => exportTrips(trips),
+                },
+              ]}
+            />
             {(section==='overview'||section==='rides')&&<div className="refresh">
               {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
               <button className="secondary admin-icon-button" aria-label="Refresh rides" title="Refresh rides" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/></button>
@@ -973,7 +1030,8 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
           {selected && <div className="details">
             <span className={'status ' + selected.status}>{statuses[selected.status]}</span>
             <dl className="route"><div><dt>Pickup</dt><dd>{locationLabel(selected.pickup,"Pickup pin")}</dd></div><div><dt>Drop-off</dt><dd>{locationLabel(selected.dropoff,"Destination pin")}</dd></div><div><dt>{(selected.paymentMethod??'cash').toUpperCase()} fare {selected.categoryName&&`· ${selected.categoryName}`}</dt><dd>{currency.format(selected.fareMinor / 100)}{!!selected.tipMinor&&` (+ ${currency.format(selected.tipMinor / 100)} tip)`}{selected.paymentStatus&&` · ${selected.paymentStatus.toUpperCase()}`}</dd></div></dl>
-            {selected.paymentMethod==='card'&&selected.paymentStatus==='paid'&&<button type="button" className="secondary" disabled={sending} onClick={async()=>{
+            {selected.paymentStatus==='paid'&&!selected.refundSupported&&['card','lankaqr'].includes(selected.paymentMethod??'')&&<p>Process refunds through the original payment provider.</p>}
+            {selected.refundSupported&&selected.paymentStatus==='paid'&&<button type="button" className="secondary" disabled={sending} onClick={async()=>{
               setSending(true); setFeedback(undefined);
               try {
                 await call(auth,`admin/payments/trips/${selected.id}/refund`,{});
