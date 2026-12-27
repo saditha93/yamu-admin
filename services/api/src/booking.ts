@@ -1,3 +1,4 @@
+import { balances } from './finance.js';
 import {countRequest} from './request-limit.js';
 import { stripeCardEnabled } from './payments.js';
 import { lankaQrEnabled } from './lankaqr.js';
@@ -6,7 +7,7 @@ import { roadDistance, mapsUsage, addressSearch,reverseGeocode, trafficDuration 
 import { analyzeSemanticQuery, rankSemanticResults, type SearchCandidate } from './semantic-search.js';
 import { remember } from './places.js';
 import { eligible } from './verification.js';
-import { distance, price, type Pins, type Point, type Tariff } from './pricing.js';
+import { distance, price, roadFare, type Pins, type Point, type Tariff } from './pricing.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PoolClient } from 'pg';
@@ -26,7 +27,7 @@ type Trip = {
   map_details: (Pins & {baseMinor:number;perKmMinor:number;meters:number;distanceSource?:string}) | null; route_revision_id:string|null; completed_stops:number;
   pickup_identity: { name: string; vehicle: string; plate: string; colour: string } | null;
   position: { latitude: number; longitude: number; capturedAt: string } | null;
-  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number; payment_method?: 'cash' | 'lankaqr' | 'card' | 'wallet'; payment_status?: 'pending' | 'paid' | 'failed' | 'refunded' | null;
+  updated_at: Date; cash_recorded_at: Date | null; tip_minor?: number; payment_method?: 'cash' | 'lankaqr' | 'card' | 'wallet'; payment_provider?:string; payment_status?: 'pending' | 'paid' | 'failed' | 'refunded' | null;
 };
 type Offer = { declined_at: Date | null; id: string; trip_id: string; driver_id: string; expires_at: Date; accepted_at: Date | null };
 // Haversine distance key for both booking-time and presence-triggered matching.
@@ -55,7 +56,7 @@ const eligiblePair = `t.status='requested' AND t.updated_at > clock_timestamp() 
 const scheduleWindow = `(SELECT json_build_object('leadMinutes',lead_minutes,'horizonDays',horizon_days,
   'serverTime',clock_timestamp()) FROM yamu.service_routes r WHERE r.id=quotes.route_id AND r.enabled
   AND r.auto_offer AND r.schedule_enabled) AS schedule`;
-const tripSelect = `SELECT t.*,q.discount_minor,q.promotion_code,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, (coalesce(rev.fare_minor,q.fare_minor)+t.waiting_minor) AS fare_minor, c.recorded_at AS cash_recorded_at, tp.status AS payment_status,
+const tripSelect = `SELECT t.*,q.discount_minor,q.promotion_code,q.category_code,q.category_name, sr.pickup_at, coalesce(rev.details,q.map_details) AS map_details, q.pickup, coalesce(rev.dropoff,q.dropoff) AS dropoff, (coalesce(rev.fare_minor,q.fare_minor)+t.waiting_minor) AS fare_minor, c.recorded_at AS cash_recorded_at, tp.provider AS payment_provider,tp.status AS payment_status,
   CASE WHEN l.trip_id IS NOT NULL THEN json_build_object('latitude', l.latitude,
     'longitude', l.longitude, 'capturedAt', l.captured_at) END AS position
   FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id = q.id
@@ -112,6 +113,7 @@ export class Booking {
       updatedAt: trip.updated_at,
       cashRecordedAt: trip.cash_recorded_at,
       tipMinor: trip.tip_minor ?? 0,
+      ...(actor.role==='dispatcher'?{refundSupported:['paypal','stripe'].includes(trip.payment_provider??'')}:{}),
       paymentMethod: trip.payment_method ?? 'cash',
       ...(trip.payment_status ? { paymentStatus: trip.payment_status } : trip.payment_method === 'wallet' ? { paymentStatus: 'paid' as const } : {}),
       ...(actor.id === trip.rider_id && trip.status === 'arrived' && trip.failed_pin_attempts < 5
@@ -125,6 +127,23 @@ export class Booking {
     );
     if (!result.rows[0]) throw new NotFoundException('Ride not found.');
     return result.rows[0];
+  }
+
+  // Call with the trip locked. Reconcile the net ledger, never the first debit alone.
+  private async reconcileWallet(client:PoolClient,trip:Trip,target:number,actor:Actor){
+    if(trip.payment_method!=='wallet')return;
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,29))',[trip.rider_id]);
+    const ledger=(await client.query(
+      `SELECT coalesce(sum(amount_minor),0)::bigint AS balance,
+        -coalesce(sum(amount_minor) FILTER(WHERE trip_id=$2 AND kind IN ('ride_debit','refund')),0)::bigint AS charged
+       FROM yamu.rider_wallet_entries WHERE rider_id=$1`,[trip.rider_id,trip.id])).rows[0];
+    const delta=Number(ledger.charged)-Math.max(0,target);
+    if(!delta)return;
+    if(Number(ledger.balance)+delta<0)throw new ConflictException('Insufficient Yamu Wallet balance. Add funds before continuing.');
+    await client.query(
+      `INSERT INTO yamu.rider_wallet_entries(rider_id,trip_id,kind,amount_minor,note,actor_id)
+       VALUES($1,$2,$3,$4,'Ride balance update',$5)`,
+      [trip.rider_id,trip.id,delta>0?'refund':'ride_debit',delta,actor.id]);
   }
 
   private async setStatus(client: PoolClient, trip: Trip, actor: Actor, status: Status, driver = trip.driver_id) {
@@ -452,24 +471,33 @@ export class Booking {
     return { drivers, history };
   }
 
-  async recordDriverPayout(actor: Actor, input: { driverId: string; amountMinor: number; reference: string }) {
-    this.requireRole(actor, 'dispatcher');
-    const drv = await this.db.pool.query<{ id: string; displayName: string }>(
-      `SELECT id, display_name AS "displayName" FROM yamu.accounts WHERE id = $1 AND 'driver' = ANY(roles)`,
-      [input.driverId],
-    );
-    if (!drv.rows[0]) throw new NotFoundException('Driver account not found.');
-    const inserted = await this.db.pool.query(
-      `INSERT INTO yamu.driver_payouts (driver_id, amount_minor, reference, actor_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, driver_id AS "driverId", amount_minor AS "amountMinor", reference, paid_at AS "paidAt"`,
-      [input.driverId, input.amountMinor, input.reference, actor.id],
-    );
-    await this.db.pool.query(
-      `INSERT INTO yamu.staff_access_events (actor_id, target_id, action, detail) VALUES ($1, $2, 'driver_payout_recorded', $3)`,
-      [actor.id, input.driverId, `Recorded payout LKR ${(input.amountMinor / 100).toFixed(2)} (${input.reference})`],
-    );
-    return inserted.rows[0];
+  async recordDriverPayout(actor: Actor, input: { driverId: string; amountMinor: number; reference: string; operationId?:string }) {
+    this.requireRole(actor,'dispatcher');
+    return this.db.transaction(async client=>{
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,23))',[input.driverId]);
+      const prior=(await client.query(
+        `SELECT id,driver_id AS "driverId",amount_minor AS "amountMinor",reference,paid_at AS "paidAt"
+         FROM yamu.driver_payouts WHERE operation_id=$1 OR (driver_id=$2 AND lower(reference)=lower($3))`,
+        [input.operationId??null,input.driverId,input.reference])).rows;
+      if(prior.length){
+        const item=prior[0];
+        if(prior.length!==1||item.driverId!==input.driverId||item.amountMinor!==input.amountMinor||item.reference!==input.reference)
+          throw new ConflictException('Payout reference already used.');
+        return item;
+      }
+      const driver=(await client.query(balances+' AND a.id=$1',[input.driverId])).rows[0];
+      if(!driver)throw new NotFoundException('Driver account not found.');
+      if(input.amountMinor>driver.onlinePayableMinor)throw new ConflictException('Payout exceeds current payable earnings. Refresh balances.');
+      const inserted=await client.query(
+        `INSERT INTO yamu.driver_payouts(driver_id,amount_minor,reference,actor_id,operation_id)
+         VALUES($1,$2,$3,$4,coalesce($5::uuid,gen_random_uuid()))
+         RETURNING id,driver_id AS "driverId",amount_minor AS "amountMinor",reference,paid_at AS "paidAt"`,
+        [input.driverId,input.amountMinor,input.reference,actor.id,input.operationId??null]);
+      await client.query(
+        `INSERT INTO yamu.staff_access_events(actor_id,target_id,action,detail) VALUES($1,$2,'driver_payout_recorded',$3)`,
+        [actor.id,input.driverId,`Recorded payout LKR ${(input.amountMinor/100).toFixed(2)} (${input.reference})`]);
+      return inserted.rows[0];
+    });
   }
 
   async searchAddress(actor:Actor,address:string,routeId?:string) {
@@ -574,34 +602,39 @@ export class Booking {
         [code],
       )).rows;
       if(!categories.length)throw new ConflictException('Select an available vehicle category.');
-      const surge=(area.surgePercent??100)/100;
+      const peakRow = (await client.query<{ peak: number | null }>(
+        `SELECT MAX(surge_percent) AS peak FROM yamu.peak_surge_rules
+         WHERE enabled AND (route_id IS NULL OR route_id = $1)
+           AND EXTRACT(DOW FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo'))::smallint = ANY(days_of_week)
+           AND (
+             (start_minute <= end_minute AND (EXTRACT(HOUR FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo')) * 60 + EXTRACT(MINUTE FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo'))) BETWEEN start_minute AND end_minute)
+             OR (start_minute > end_minute AND ((EXTRACT(HOUR FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo')) * 60 + EXTRACT(MINUTE FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo'))) >= start_minute OR (EXTRACT(HOUR FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo')) * 60 + EXTRACT(MINUTE FROM (clock_timestamp() AT TIME ZONE 'Asia/Colombo'))) <= end_minute))
+           )`,
+        [input.routeId],
+      ).catch(() => ({ rows: [{ peak: null }] }))).rows[0];
+      const surge = Math.max(area.surgePercent ?? 100, peakRow?.peak ?? 100) / 100;
       const quotes=[];
       for(const category of categories){
         const hasCustomTier = Number(category.firstKmMinor ?? 0) > 0 || Number(category.extraKmMinor ?? 0) > 0;
         const tariff={...area,baseLkr:area.baseLkr*category.multiplier/100*surge,kmLkr:area.kmLkr*category.multiplier/100*surge};
         const baseline=price(area,input,tariff);
-        let fareMinor: number;
+
         let baseMinor = baseline.baseMinor;
         let perKmMinor = baseline.perKmMinor;
         let tierMeta: Record<string, unknown> = {};
         if (hasCustomTier) {
-          const roadKm = (road.meters ?? 0) / 1000;
+
           const firstKmIncluded = Number(category.firstKmIncluded ?? 1);
           const firstKmMinor = Number(category.firstKmMinor ?? 0);
           const extraKmMinor = Number(category.extraKmMinor ?? 0);
           const perMinMinor = Number(category.perMinMinor ?? 0);
           const minFareMinor = Number(category.minFareMinor ?? 0);
-          const extraKm = Math.max(0, roadKm - firstKmIncluded);
-          const durationMins = Math.max(0, (road.durationSeconds ?? 0) / 60);
-          const rawFare = Math.round((firstKmMinor + extraKm * extraKmMinor + durationMins * perMinMinor) * surge);
-          fareMinor = Math.max(minFareMinor, rawFare);
           baseMinor = Math.round(firstKmMinor * surge);
           perKmMinor = Math.round(extraKmMinor * surge);
-          tierMeta = { firstKmIncluded, firstKmMinor, extraKmMinor, perMinMinor, minFareMinor, pricingMode: 'tiered' };
-        } else {
-          fareMinor = baseline.baseMinor + Math.round(road.meters * baseline.perKmMinor / 1000);
+          tierMeta = { firstKmIncluded, firstKmMinor, extraKmMinor, perMinMinor, minFareMinor, pricingMode: 'tiered', surge };
         }
-        const breakdown = {...baseline,...road,baseMinor,perKmMinor,distanceSource:'road',fareMinor,...tierMeta};
+        const rates={baseMinor,perKmMinor,...tierMeta};
+        const breakdown = {...baseline,...road,...rates,distanceSource:'road',fareMinor:roadFare(rates,road)};
         const label = (point: Point) => point.latitude.toFixed(5) + ', ' + point.longitude.toFixed(5);
         const details = { pickup:input.pickup, dropoff:input.dropoff, stops:input.stops??[], ...breakdown };
         const result = await client.query(
@@ -635,7 +668,13 @@ export class Booking {
           version=version+1, updated_at=clock_timestamp()
         WHERE status='requested' AND updated_at <= now() - interval '5 minutes'
           AND ($1::uuid IS NULL OR rider_id=$1) AND ($2::uuid IS NULL OR id=$2)
-        RETURNING id,version
+        RETURNING id,version,rider_id,payment_method
+      ), refunds AS (
+        INSERT INTO yamu.rider_wallet_entries(rider_id,trip_id,kind,amount_minor,note,actor_id)
+        SELECT e.rider_id,e.id,'refund',-sum(w.amount_minor),'No driver available',e.rider_id
+        FROM expired e JOIN yamu.rider_wallet_entries w ON w.trip_id=e.id AND w.rider_id=e.rider_id
+        WHERE e.payment_method='wallet' AND w.kind IN ('ride_debit','refund')
+        GROUP BY e.rider_id,e.id HAVING sum(w.amount_minor)<0
       )
       INSERT INTO yamu.trip_events(trip_id,version,actor_id,status)
         SELECT id,version,NULL,'cancelled' FROM expired`, [riderId,tripId]);
@@ -729,7 +768,7 @@ export class Booking {
     const sameDestination=input.dropoff.latitude===details.dropoff.latitude&&input.dropoff.longitude===details.dropoff.longitude;
     const name=sameDestination?trip.dropoff:(await reverseGeocode(this.db,input.dropoff).catch(()=>null))?.label;
     const dropoff=name||input.dropoff.latitude.toFixed(5)+', '+input.dropoff.longitude.toFixed(5);
-    const fareMinor=details.baseMinor+Math.round(road.meters*details.perKmMinor/1000);
+    const fareMinor=roadFare(details,road);
     const revised={...details,...pins,...road,distanceSource:'road',fareMinor};
     const saved=await this.db.pool.query(`INSERT INTO yamu.route_revisions(trip_id,actor_id,base_version,details,fare_minor,dropoff)
       VALUES($1,$2,$3,$4,$5,$6) RETURNING id,expires_at AS "expiresAt"`,
@@ -753,6 +792,8 @@ export class Booking {
       await client.query('UPDATE yamu.trips SET route_revision_id=$2,version=version+1,updated_at=clock_timestamp() WHERE id=$1',[id,revision]);
       const revised=(await client.query(`SELECT q.route_id,v.details,v.dropoff FROM yamu.trips t JOIN yamu.quotes q ON q.id=t.quote_id
         JOIN yamu.route_revisions v ON v.id=t.route_revision_id WHERE t.id=$1`,[id])).rows[0];
+      const updated=await this.get(id,client);
+      await this.reconcileWallet(client,updated,updated.fare_minor-updated.discount_minor,actor);
       await remember(client,actor.id,revised.route_id,revised.details.dropoff,revised.dropoff);
       await this.recordEvent(client,id,trip.version+1,actor.id,trip.status);
       await client.query('DELETE FROM yamu.trip_eta WHERE trip_id=$1',[id]);
@@ -1203,12 +1244,13 @@ export class Booking {
 
   async tipTrip(actor: Actor, tripId: string, tipMinor: number) {
     this.requireRole(actor, 'rider');
-    const updated = await this.db.pool.query<{ id: string; tipMinor: number }>(
-      `UPDATE yamu.trips SET tip_minor = $3 WHERE id = $1 AND rider_id = $2 AND status = 'completed' RETURNING id, tip_minor AS "tipMinor"`,
-      [tripId, actor.id, tipMinor],
-    );
-    if (!updated.rows[0]) throw new NotFoundException('Completed ride not found.');
-    return updated.rows[0];
+    return this.db.transaction(async client=>{
+      const trip=await this.get(tripId,client,true);
+      if(trip.rider_id!==actor.id||trip.status!=='completed')throw new NotFoundException('Completed ride not found.');
+      await this.reconcileWallet(client,trip,trip.fare_minor-trip.discount_minor+tipMinor,actor);
+      await client.query('UPDATE yamu.trips SET tip_minor=$2 WHERE id=$1',[tripId,tipMinor]);
+      return {id:tripId,tipMinor};
+    });
   }
 
   async dispatchQueue(actor: Actor) {
@@ -1416,6 +1458,7 @@ export class Booking {
         if(trip.status==='cancelled'&&trip.cancellation_reason==='Passenger no-show')return this.snapshot(trip,actor);
         if(trip.status!=='arrived'||!trip.arrived_at||!trip.pickup_policy||Date.now()-trip.arrived_at.getTime()<trip.pickup_policy.no_show_minutes*60000)throw new ConflictException('Wait until the no-show period ends.');
         await client.query("UPDATE yamu.trips SET cancellation_reason='Passenger no-show',cancellation_minor=$2 WHERE id=$1",[trip.id,trip.pickup_policy.cancel_minor]);
+        await this.reconcileWallet(client,trip,trip.pickup_policy.cancel_minor,actor);
         await this.setStatus(client,trip,actor,'cancelled');
       } else if (action === 'cancel') {
         if (actor.id !== trip.rider_id && actor.role !== 'dispatcher') throw new NotFoundException('Ride not found.');
@@ -1426,20 +1469,8 @@ export class Booking {
         await client.query('UPDATE yamu.trips SET cancellation_reason=$2,cancellation_minor=$3 WHERE id=$1',
           [trip.id,reason ?? (actor.role === 'dispatcher' ? 'Cancelled by dispatch' : 'Other'),actor.role==='rider'&&trip.status==='arrived'&&reason==='Plans changed'?(trip.pickup_policy?.cancel_minor??0):0]);
         await this.setStatus(client, trip, actor, 'cancelled');
-        if (trip.payment_method === 'wallet') {
-          const debit = await client.query<{ amt: number }>(
-            `SELECT ABS(amount_minor)::int AS amt FROM yamu.rider_wallet_entries WHERE trip_id = $1 AND kind = 'ride_debit' LIMIT 1`,
-            [trip.id],
-          );
-          const refundAmt = debit.rows[0]?.amt ?? 0;
-          if (refundAmt > 0) {
-            await client.query(
-              `INSERT INTO yamu.rider_wallet_entries (rider_id, trip_id, kind, amount_minor, note, actor_id)
-               VALUES ($1, $2, 'refund', $3, 'Auto-refund for cancelled wallet ride', $4)`,
-              [trip.rider_id, trip.id, refundAmt, actor.id],
-            );
-          }
-        }
+        const cancelled=await this.get(tripId,client);
+        await this.reconcileWallet(client,trip,cancelled.cancellation_minor,actor);
       } else {
         if (actor.role !== 'driver' || actor.id !== trip.driver_id) throw new NotFoundException('Ride not found.');
         const transitions = { arrive: ['assigned', 'arrived'], start: ['arrived', 'in_progress'], complete: ['in_progress', 'completed'] } as const;
@@ -1462,10 +1493,12 @@ export class Booking {
         if(action==='arrive')await client.query('UPDATE yamu.trips SET arrived_at=clock_timestamp(),pickup_policy=(SELECT to_jsonb(p) FROM yamu.pickup_policy p) WHERE id=$1',[trip.id]);
         if(action==='start'&&trip.arrived_at&&trip.pickup_policy){
           const minutes=Math.max(0,Math.min(trip.pickup_policy.no_show_minutes,Math.floor((Date.now()-trip.arrived_at.getTime())/60000))-trip.pickup_policy.free_minutes);
+          await this.reconcileWallet(client,trip,trip.fare_minor-trip.discount_minor+minutes*trip.pickup_policy.wait_minor,actor);
           await client.query('UPDATE yamu.trips SET waiting_minor=$2 WHERE id=$1',[trip.id,minutes*trip.pickup_policy.wait_minor]);
         }
         await this.setStatus(client, trip, actor, to);
         if (action === 'complete') {
+          await this.reconcileWallet(client,trip,trip.fare_minor-trip.discount_minor,actor);
           await client.query('INSERT INTO yamu.cash_receipts (trip_id,driver_id,fare_minor,discount_minor) VALUES ($1,$2,$3,$4)', [trip.id, actor.id, trip.fare_minor,trip.discount_minor]);
         }
       }

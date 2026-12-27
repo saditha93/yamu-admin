@@ -45,7 +45,8 @@ const mockServer = createServer(async (req, res) => {
 
 let api, apiPort, routeId, issuer = '';
 
-const token = async (sub) => new SignJWT({ aal: 'aal1', aud: 'authenticated', role: 'authenticated' })
+const adminId=randomUUID();
+const token = async (sub) => new SignJWT({ aal: sub===adminId?'aal2':'aal1', aud: 'authenticated', role: 'authenticated' })
   .setProtectedHeader({ alg: 'ES256', kid: jwk.kid })
   .setIssuer(issuer).setSubject(sub).setIssuedAt().setExpirationTime('10m').sign(privateKey);
 
@@ -69,6 +70,8 @@ before(async () => {
   });
   await db.query(`INSERT INTO yamu.accounts (id, role, display_name, enabled) VALUES
     ($1, 'rider', 'PayHere Rider', true) ON CONFLICT (id) DO NOTHING`, [riderId]);
+  await db.query("INSERT INTO yamu.accounts(id,role,display_name) VALUES($1,'dispatcher','Finance QA')",[adminId]);
+  await db.query("INSERT INTO yamu.staff_access(account_id,scope) VALUES($1,'admin')",[adminId]);
   const r = await db.query(`INSERT INTO yamu.service_routes (pickup, dropoff, fare_minor, enabled, auto_offer, map_enabled, pickup_lat, pickup_lon, base_lkr, km_lkr, radius_km)
     VALUES ('Colombo Fort', 'Galle Face', 150000, true, true, true, 6.9344, 79.8428, 300, 120, 15) RETURNING id`);
   routeId = r.rows[0].id;
@@ -206,4 +209,59 @@ test('P0-PayHere: Local LKR card checkout, auto-submit redirect HTML, MD5 IPN ve
 
   const afterTrip = await call('GET', `/v1/trips/${trip.body.id}`, riderId);
   assert.equal(afterTrip.body.paymentStatus, 'paid');
+  const refund=()=>call('POST','/v1/admin/payments/trips/'+trip.body.id+'/refund',adminId,{});
+  for(const provider of ['lankaqr','payhere']){
+    await db.query('UPDATE yamu.trip_payments SET provider=$2 WHERE trip_id=$1',[trip.body.id,provider]);
+    const result=await refund();
+    assert.equal(result.status,409);
+    assert.match(result.body.message,/original payment provider/);
+  }
+  for(const status_code of ['-3','2']){
+    const order_id=session.body.sessionId;
+    const md5sig=md5(merchantId+order_id+'1500.00LKR'+status_code+md5(merchantSecret));
+    const result=await call('POST','/v1/webhooks/payhere',null,{merchant_id:merchantId,order_id,payment_id:'PH-TXN-887766',
+      payhere_amount:'1500.00',payhere_currency:'LKR',status_code,md5sig});
+    assert.equal(result.status,200);
+    assert.equal((await call('GET','/v1/trips/'+trip.body.id,riderId)).body.paymentStatus,'refunded');
+  }
+});
+
+test('SMS: concurrent resend, five failed attempts, expiry, fresh code and replay',async()=>{
+  const phone='+94771234567',role='rider';
+  const age=()=>db.query("UPDATE yamu.sms_otp_challenges SET created_at=created_at-interval '1 minute' WHERE phone_e164=$1",[phone]);
+  const send=()=>call('POST','/v1/auth/sms/send',null,{phone,role});
+  const verify=code=>call('POST','/v1/auth/sms/verify',null,{phone,role,code});
+  const current=()=>lastSms.body.message.match(/\b(\d{6})\b/)[1];
+  await age();
+  assert.deepEqual((await Promise.all([send(),send()])).map(r=>r.status).sort(),[200,409]);
+  const correct=current();
+  for(const r of await Promise.all(Array.from({length:5},()=>verify('000000'))))assert.equal(r.status,409);
+  assert.match((await verify(correct)).body.message,/Too many/);
+  await age();
+  assert.equal((await send()).status,200);
+  await db.query("UPDATE yamu.sms_otp_challenges SET expires_at=now()-interval '1 second' WHERE phone_e164=$1",[phone]);
+  assert.match((await verify(current())).body.message,/expired/);
+  await age();
+  assert.equal((await send()).status,200);
+  assert.equal((await verify(current())).status,200);
+  assert.equal((await verify(current())).status,409);
+});
+
+test('SMS stays disabled without Supabase session configuration',async()=>{
+  const {textLkEnabled}=await import('../dist/sms-auth.js');
+  const values={TEXTLK_API_TOKEN:'local',TEXTLK_SENDER_ID:'local',PICKUP_PIN_SECRET:'local',SUPABASE_URL:'http://127.0.0.1',SUPABASE_SERVICE_ROLE_KEY:'local'};
+  const old={...process.env};
+  try{
+    Object.assign(process.env,values);
+    assert.equal(textLkEnabled(),true);
+    for(const key of Object.keys(values)){
+      delete process.env[key];
+      assert.equal(textLkEnabled(),false);
+      process.env[key]=values[key];
+    }
+  } finally {
+    for(const key of Object.keys(values)){
+      if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];
+    }
+  }
 });

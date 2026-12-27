@@ -195,6 +195,16 @@ test('Driver Online-Ride Payouts: aggregates completed wallet rides and records 
   assert.ok(drv);
   assert.equal(Number(drv.payableMinor), fareMinor + 10000);
 
+  const pay=(amountMinor,reference,operationId)=>call('POST','/v1/admin/payouts',dispatcherId,
+    {driverId,amountMinor,reference,operationId},'aal2');
+  const total=fareMinor+10000;
+  assert.equal((await pay(total+1,'too much')).status,409);
+  const operationId=randomUUID();
+  const retries=await Promise.all([1,2].map(()=>pay(total,'BOC-TRANSFER-2026-001',operationId)));
+  assert.equal(retries[0].status,200);
+  assert.equal(retries[1].body.id,retries[0].body.id);
+  assert.equal((await pay(total-1,'new ref',operationId)).status,409);
+  assert.equal((await pay(total,'second transfer')).status,409);
   const rec = await call('POST', '/v1/admin/payouts', dispatcherId, {
     driverId,
     amountMinor: fareMinor + 10000,
@@ -205,7 +215,19 @@ test('Driver Online-Ride Payouts: aggregates completed wallet rides and records 
   const list2 = await call('GET', '/v1/admin/payouts', dispatcherId, undefined, 'aal2');
   const drv2 = list2.body.drivers.find(d => d.driverId === driverId);
   assert.equal(Number(drv2.payableMinor), 0);
-  assert.ok(list2.body.history.some(h => h.reference === 'BOC-TRANSFER-2026-001'));
+  assert.equal(list2.body.history.filter(h=>h.driverId===driverId&&h.reference==='BOC-TRANSFER-2026-001').length,1);
+  // Another completed ride creates earnings that an offset and payout compete for.
+  await call('POST','/v1/admin/riders/'+riderId+'/wallet',dispatcherId,{kind:'topup',amountMinor:fareMinor,note:'Race test'},'aal2');
+  const q2=await call('POST','/v1/quotes',riderId,{routeId});
+  const ride=await call('POST','/v1/trips',riderId,{quoteId:q2.body.id,paymentMethod:'wallet'});
+  assert.equal(ride.status,200);
+  await db.query("UPDATE yamu.trips SET driver_id=$2,status='completed' WHERE id=$1",[ride.body.id,driverId]);
+  await db.query("INSERT INTO yamu.finance_events VALUES(gen_random_uuid(),$1,$2,'adjustment',$3,'race fixture',now())",[driverId,dispatcherId,fareMinor]);
+  const offset=()=>call('POST','/v1/admin/finance/offset',dispatcherId,{driverId},'aal2');
+  const race=await Promise.all([offset(),pay(fareMinor,'race transfer')]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  assert.equal((await offset()).status,409);
+  assert.equal(Number((await db.query('SELECT sum(amount_minor) total FROM yamu.driver_payouts WHERE driver_id=$1',[driverId])).rows[0].total),total+fareMinor);
 });
 
 test('Driver Profile & Vehicle Photos: upload, Driver read, Rider trip read & Admin read', async () => {
@@ -255,4 +277,35 @@ test('Saved Payment & Commission Cards: Rider saves card, Driver registers payou
   const removed = await call('POST', `/v1/cards/${rSave.body[0].id}/remove`, riderId, {});
   assert.equal(removed.status, 200);
   assert.equal(removed.body.length, 0);
+});
+
+test('Wallet search timeout returns the actual debit exactly once',async()=>{
+  await call('POST','/v1/admin/riders/'+riderId+'/wallet',dispatcherId,{kind:'topup',amountMinor:100000,note:'Timeout test'},'aal2');
+  const balance=async()=> (await call('GET','/v1/wallet',riderId)).body.balanceMinor;
+  const before=await balance();
+  const quote=await call('POST','/v1/quotes',riderId,{routeId});
+  const ride=await call('POST','/v1/trips',riderId,{quoteId:quote.body.id,paymentMethod:'wallet'});
+  assert.equal(ride.status,200);
+  assert.equal(await balance(),before-quote.body.fareMinor);
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '6 minutes' WHERE id=$1",[ride.body.id]);
+  await Promise.all([1,2].map(()=>call('GET','/v1/trips/active',riderId)));
+  assert.equal(await balance(),before);
+});
+
+test('Wallet cancellation and no-show keep only the fee on retries',async()=>{
+  const balance=async()=> (await call('GET','/v1/wallet',riderId)).body.balanceMinor;
+  for(const action of ['cancel','no-show']){
+    const before=await balance();
+    const quote=await call('POST','/v1/quotes',riderId,{routeId});
+    const ride=await call('POST','/v1/trips',riderId,{quoteId:quote.body.id,paymentMethod:'wallet'});
+    assert.equal(ride.status,200);
+    await db.query(`UPDATE yamu.trips SET status='arrived',driver_id=$2,arrived_at=now()-interval '11 minutes',
+      pickup_policy='{"free_minutes":5,"no_show_minutes":10,"wait_minor":1000,"cancel_minor":15000}' WHERE id=$1`,[ride.body.id,driverId]);
+    const act=()=>call('POST','/v1/trips/'+ride.body.id+'/'+action,action==='cancel'?riderId:driverId,action==='cancel'?{reason:'Plans changed'}:{});
+    for(const result of await Promise.all([act(),act()])){
+      assert.equal(result.status,200,JSON.stringify(result.body));
+      assert.equal(result.body.cancellationMinor,15000);
+    }
+    assert.equal(await balance(),before-15000);
+  }
 });

@@ -1,12 +1,13 @@
 import {BadRequestException,ConflictException,Controller,ForbiddenException,Get,Header,HttpCode,Post,Req,Body,UseGuards} from '@nestjs/common';
-import {randomUUID} from 'node:crypto';
+import {payHereEnabled} from './payhere.js';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {AccountGuard,type ActorRequest} from './auth.js';
 import {Database} from './database.js';
 import {categoryCode} from './categories.js';
 import {buildLankaQrPayload,lankaQrEnabled,renderLankaQrPngBase64} from './lankaqr.js';
 
-const balances = `SELECT a.id AS "driverId",a.display_name AS name,
+export const balances = `SELECT a.id AS "driverId",a.display_name AS name,
  coalesce(r.gross,0)::float8 AS "grossMinor",coalesce(r.commission,0)::float8 AS "commissionMinor",coalesce(r.discount,0)::float8 AS "discountMinor",
  (coalesce(r.gross,0)-coalesce(r.commission,0))::float8 AS "netMinor",
  coalesce(e.settled,0)::float8 AS "settledMinor",
@@ -67,49 +68,57 @@ export class FinanceController {
   return {
    balance,
    entries: entriesRes.rows,
+   lastPayment:(await this.db.pool.query(
+     `SELECT reference,status,created_at AS "createdAt" FROM yamu.commission_payments
+      WHERE driver_id=$1 ORDER BY created_at DESC LIMIT 1`,[actor.id])).rows[0]??null,
    commissionLimitMinor: limitMinor,
    ridesHidden,
    commissionCard: cardRes.rows[0] ?? null,
-   lankaQrEnabled: lankaQrEnabled(),
+   lankaQrEnabled: lankaQrEnabled() && !!process.env.LANKAQR_WEBHOOK_SECRET?.trim(),
+   cardEnabled: payHereEnabled() && !!process.env.PUBLIC_API_URL,
   };
+ }
+
+ private async openPayment(actor:ActorRequest['actor'], provider:'payhere'|'lankaqr'){
+  if(actor.role!=='driver')throw new ForbiddenException();
+  return this.db.transaction(async client=>{
+   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,23))',[actor.id]);
+   const balance=(await client.query(balances+' AND a.id=$1',[actor.id])).rows[0];
+   const amountMinor=Number(balance?.balanceMinor??0);
+   if(amountMinor<100)throw new ConflictException('At least LKR 1 is required.');
+   const pending=(await client.query(
+    `SELECT reference,provider,amount_minor FROM yamu.commission_payments
+     WHERE driver_id=$1 AND status='pending' AND created_at>now()-interval '15 minutes'
+     ORDER BY created_at DESC LIMIT 1`,[actor.id])).rows[0];
+   if(pending){
+    if(pending.provider!==provider || pending.amount_minor!==amountMinor)
+     throw new ConflictException('A payment is pending. Check your balance before starting another.');
+    return {reference:String(pending.reference),amountMinor};
+   }
+   const reference='COM-'+randomBytes(8).toString('hex').toUpperCase();
+   await client.query(
+    'INSERT INTO yamu.commission_payments(reference,driver_id,provider,amount_minor) VALUES($1,$2,$3,$4)',
+    [reference,actor.id,provider,amountMinor]);
+   return {reference,amountMinor};
+  });
  }
 
  @Post('finance/settle-card')
  @HttpCode(200)
  async settleWithCard(@Req(){actor}:ActorRequest){
-  if(actor.role!=='driver')throw new ForbiddenException();
-  await this.db.transaction(async client=>{
-   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,23))',[actor.id]);
-   const card=(await client.query<{id:string;brand:string;last4:string}>(
-    `SELECT id, brand, last4 FROM yamu.saved_cards WHERE account_id=$1 ORDER BY is_default DESC, created_at DESC LIMIT 1`,
-    [actor.id],
-   )).rows[0];
-   if(!card)throw new ConflictException('Register a Commission & Payout card in Profile first.');
-   const balance=(await client.query(balances+' AND a.id=$1',[actor.id])).rows[0];
-   const due=Math.round(Number(balance?.balanceMinor??0));
-   if(due<=0)throw new ConflictException('No unpaid commission due.');
-   const ref=`Card settlement (${card.brand} •••• ${card.last4})`;
-   await client.query(
-    'INSERT INTO yamu.finance_events(id,driver_id,actor_id,kind,amount_minor,reference) VALUES($1,$2,$3,$4,$5,$6)',
-    [randomUUID(),actor.id,actor.id,'settlement',-due,ref],
-   );
-  });
-  return this.driver({actor} as ActorRequest);
+  const base=process.env.PUBLIC_API_URL?.replace(/\/$/,'');
+  if(!base||!payHereEnabled())throw new ConflictException('Card checkout unavailable.');
+  const order=await this.openPayment(actor,'payhere');
+  return {...order,status:'pending',checkoutUrl:base+'/v1/payments/payhere/redirect/'+order.reference};
  }
 
  @Post('finance/settle-lankaqr')
  @HttpCode(200)
- @Header('Cache-Control','private, no-store')
  async settleWithLankaQr(@Req(){actor}:ActorRequest){
-  if(actor.role!=='driver')throw new ForbiddenException();
-  if(!lankaQrEnabled())throw new ConflictException('LankaQR commission payments are activating soon. Use Card or bank transfer for now.');
-  const balance=(await this.db.pool.query(balances+' AND a.id=$1',[actor.id])).rows[0];
-  const due=Math.round(Number(balance?.balanceMinor??0));
-  if(due<=0)throw new ConflictException('No unpaid commission due.');
-  const reference=`COMM-${actor.id.slice(0,8).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
-  const qrPayload=buildLankaQrPayload({amountMinor:due,reference});
-  const qrPngBase64=await renderLankaQrPngBase64(qrPayload);
-  return {reference,amountMinor:due,currency:'LKR',qrPayload,qrPngBase64};
+  if(!lankaQrEnabled()||!process.env.LANKAQR_WEBHOOK_SECRET?.trim())throw new ConflictException('LankaQR unavailable.');
+  const order=await this.openPayment(actor,'lankaqr');
+  const qrPayload=buildLankaQrPayload(order);
+  return {...order,currency:'LKR',qrPayload,qrPngBase64:await renderLankaQrPngBase64(qrPayload)};
  }
 
  @Get('admin/finance')

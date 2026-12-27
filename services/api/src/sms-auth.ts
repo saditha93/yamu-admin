@@ -14,7 +14,9 @@ import { z } from 'zod';
 import { Database } from './database.js';
 
 export function textLkEnabled(): boolean {
-  return Boolean(process.env.TEXTLK_API_TOKEN?.trim() && process.env.TEXTLK_SENDER_ID?.trim());
+  return Boolean(process.env.TEXTLK_API_TOKEN?.trim() && process.env.TEXTLK_SENDER_ID?.trim()
+    && process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+    && process.env.PICKUP_PIN_SECRET?.trim());
 }
 
 export function normalizeSriLankaPhone(raw: string): string {
@@ -26,7 +28,8 @@ export function normalizeSriLankaPhone(raw: string): string {
 }
 
 function hashOtp(phoneE164: string, code: string): string {
-  const secret = process.env.PICKUP_PIN_SECRET || 'yamu-sms-otp-secret';
+  const secret = process.env.PICKUP_PIN_SECRET;
+  if(!secret)throw new ServiceUnavailableException('SMS verification unavailable.');
   return createHmac('sha256', secret).update(`${phoneE164}:${code}`).digest('hex');
 }
 
@@ -145,22 +148,26 @@ export class SmsAuthController {
     const phoneE164 = normalizeSriLankaPhone(parsed.data.phone);
 
     // Rate-limit: max 1 SMS per 45 seconds per phone number
-    const recent = await this.db.pool.query(
-      `SELECT 1 FROM yamu.sms_otp_challenges
-       WHERE phone_e164 = $1 AND created_at > clock_timestamp() - interval '45 seconds' LIMIT 1`,
-      [phoneE164],
-    );
-    if (recent.rowCount) {
-      throw new ConflictException('Wait 45 seconds before requesting another SMS code.');
-    }
-
     const otp = String(randomInt(100000, 1000000));
-    const codeHash = hashOtp(phoneE164, otp);
-    await this.db.pool.query(
-      `INSERT INTO yamu.sms_otp_challenges (phone_e164, role, code_hash, display_name, expires_at)
-       VALUES ($1, $2, $3, $4, clock_timestamp() + interval '5 minutes')`,
-      [phoneE164, parsed.data.role, codeHash, parsed.data.name ?? null],
-    );
+    await this.db.transaction(async client=>{
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,51))',[phoneE164]);
+      const recent = await client.query(
+        `SELECT 1 FROM yamu.sms_otp_challenges
+         WHERE phone_e164 = $1 AND created_at > clock_timestamp() - interval '45 seconds' LIMIT 1`,
+        [phoneE164],
+      );
+      if (recent.rowCount) {
+        throw new ConflictException('Wait 45 seconds before requesting another SMS code.');
+      }
+
+      const codeHash = hashOtp(phoneE164, otp);
+      await client.query(
+        `INSERT INTO yamu.sms_otp_challenges (phone_e164, role, code_hash, display_name, expires_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp() + interval '5 minutes')`,
+        [phoneE164, parsed.data.role, codeHash, parsed.data.name ?? null],
+      );
+
+    });
 
     const smsResult = await sendTextLkSms(
       phoneE164,
@@ -199,12 +206,13 @@ export class SmsAuthController {
       const match = candidate.length === expected.length && timingSafeEqual(candidate, expected);
       if (!match) {
         await client.query('UPDATE yamu.sms_otp_challenges SET attempts = attempts + 1 WHERE id = $1', [row.id]);
-        throw new ConflictException('Incorrect SMS code.');
+        return null; // Commit the attempt before reporting rejection.
       }
       await client.query('UPDATE yamu.sms_otp_challenges SET consumed_at = clock_timestamp() WHERE id = $1', [row.id]);
       return row;
     });
 
+    if(!challenge)throw new ConflictException('Incorrect SMS code.');
     const displayName = parsed.data.name || challenge.display_name || (parsed.data.role === 'driver' ? 'Yamu Driver' : 'Yamu Rider');
     const session = await issueSupabaseSessionForPhone(phoneE164, parsed.data.role, displayName);
 

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { EnterpriseOps } from './EnterpriseOps';
 
 type PlatformConfig = {
   dailyQuestTargetRides: number;
@@ -161,6 +162,7 @@ export function PlatformSettings({ request }: { request: <T>(path: string, body?
       ) : null}
 
       <PackagesManager request={request} />
+      <EnterpriseOps request={request} />
     </section>
   );
 }

@@ -1,4 +1,5 @@
 import { StaffController } from './staff.js';
+import { EnterpriseController } from './enterprise.js';
 import { LankaQrWebhookController, PayHereCallbackController, PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
 import { SmsAuthController } from './sms-auth.js';
 import { PrivacyController } from './privacy.js';
@@ -193,6 +194,7 @@ class BookingController {
   recordPayout(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     return this.booking.recordDriverPayout(actor, validate(z.strictObject({
       driverId: z.uuid(),
+      operationId: z.uuid().optional(),
       amountMinor: z.int().min(100).max(50000000),
       reference: z.string().trim().min(2).max(120),
     }), body));
@@ -493,7 +495,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, SmsAuthController, PaymentsController, PayHereCallbackController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [StaffController, EnterpriseController, SmsAuthController, PaymentsController, PayHereCallbackController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {

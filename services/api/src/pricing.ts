@@ -27,3 +27,19 @@ export function price(center: Point, pins: Pins, tariff: Tariff) {
   const perKmMinor = Math.round(tariff.kmLkr * 100);
   return { meters, baseMinor, perKmMinor, fareMinor: baseMinor + Math.round(meters * perKmMinor / 1000) };
 }
+
+
+export type BookedRates = {
+  baseMinor:number; perKmMinor:number; pricingMode?:string; firstKmIncluded?:number;
+  firstKmMinor?:number; extraKmMinor?:number; perMinMinor?:number; minFareMinor?:number; surge?:number;
+};
+
+export function roadFare(rates:BookedRates,road:{meters:number;durationSeconds:number}) {
+  if(rates.pricingMode!=='tiered')return rates.baseMinor+Math.round(road.meters*rates.perKmMinor/1000);
+  const extra=Math.max(0,road.meters/1000-(rates.firstKmIncluded??1));
+  // Legacy quotes only stored the multiplied rates.
+  const surge=rates.surge??(rates.firstKmMinor ? rates.baseMinor/rates.firstKmMinor :
+    rates.extraKmMinor ? rates.perKmMinor/rates.extraKmMinor : 1);
+  const gross=(rates.firstKmMinor??0)+extra*(rates.extraKmMinor??0)+road.durationSeconds/60*(rates.perMinMinor??0);
+  return Math.max(rates.minFareMinor??0,Math.round(gross*surge));
+}

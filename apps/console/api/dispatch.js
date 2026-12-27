@@ -34,6 +34,9 @@ const reads = new Set([
   'admin/pickup-policy',
   'admin/concurrent-rides',
   'admin/google-maps-usage',
+  'admin/enterprise/performance',
+  'admin/enterprise/surge-rules',
+  'admin/enterprise/corporate',
 ]);
 
 const writes = new Set([
@@ -61,6 +64,8 @@ const writes = new Set([
   'admin/verifications',
   'admin/matching',
   'admin/map-settings',
+  'admin/enterprise/surge-rules',
+  'admin/enterprise/corporate',
 ]);
 
 export default {

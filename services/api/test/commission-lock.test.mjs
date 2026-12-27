@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
@@ -79,7 +79,9 @@ before(async () => {
     cwd: process.cwd(),
     env: {
       ...process.env,
-      APP_ENV: 'local',
+      APP_ENV: 'local', PUBLIC_API_URL:'http://127.0.0.1:'+apiPort,
+      PAYHERE_MERCHANT_ID:'123', PAYHERE_MERCHANT_SECRET:'test-secret',
+      LANKAQR_MERCHANT_ID:'local', LANKAQR_WEBHOOK_SECRET:'local-test',
       PORT: String(apiPort),
       DATABASE_URL: database,
       SUPABASE_URL: `http://127.0.0.1:${authPort}`,
@@ -144,23 +146,45 @@ test('PickMe rule: unpaid driver commission hides rides and blocks accept until 
   const blockedAccept = await call('POST', `/v1/offers/${offerRes.body.id}/accept`, driverId, {});
   assert.equal(blockedAccept.status, 409);
 
-  // Settling without a registered card fails with 409
-  const noCardSettle = await call('POST', '/v1/finance/settle-card', driverId, {});
-  assert.equal(noCardSettle.status, 409);
-
-  // Driver registers a Commission Card and settles balance
-  const addCard = await call('POST', '/v1/cards', driverId, {
-    brand: 'Visa', last4: '4242', expMonth: 12, expYear: 2029, holderName: 'Lock Driver', purpose: 'commission_payout',
+  const start=()=>call('POST','/v1/finance/settle-card',driverId,{});
+  const checkout=await start();
+  assert.equal(checkout.status,200);
+  assert.equal((await start()).body.reference,checkout.body.reference);
+  assert.equal((await fetch(checkout.body.checkoutUrl)).status,200);
+  const balance=async()=> (await call('GET','/v1/finance',driverId)).body.balance.balanceMinor;
+  assert.equal(await balance(),15000);
+  const md5=s=>createHash('md5').update(s).digest('hex').toUpperCase();
+  const notify=(ref,status,amount='150.00')=>call('POST','/v1/webhooks/payhere',null,{
+    merchant_id:'123',order_id:ref,payment_id:'card-txn',payhere_amount:amount,payhere_currency:'LKR',
+    status_code:status,md5sig:md5('123'+ref+amount+'LKR'+status+md5('test-secret'))
   });
-  assert.equal(addCard.status, 200);
-
-  const settled = await call('POST', '/v1/finance/settle-card', driverId, {});
-  assert.equal(settled.status, 200);
-  assert.equal(settled.body.ridesHidden, false);
-  assert.equal(settled.body.balance.balanceMinor, 0);
+  assert.equal((await notify(checkout.body.reference,'2','149.00')).status,409);
+  assert.equal((await notify(checkout.body.reference,'-2')).status,200);
+  assert.equal(await balance(),15000);
+  const ref=(await start()).body.reference;
+  assert.notEqual(ref,checkout.body.reference);
+  for(const result of await Promise.all([notify(ref,'2'),notify(ref,'2')]))assert.equal(result.status,200);
+  assert.equal(await balance(),0);
 
   // Rides are IMMEDIATELY visible again!
   const restoredOffers = await call('GET', '/v1/drivers/me/offers', driverId);
   assert.equal(restoredOffers.status, 200);
   assert.equal(restoredOffers.body.length, 1);
+});
+
+test('Commission QR requires exact bank confirmation and credits once', async()=>{
+  await db.query("INSERT INTO yamu.finance_events VALUES(gen_random_uuid(),$1,$2,'adjustment',12100,'QR due',now())",[driverId,adminId]);
+  const qr=await call('POST','/v1/finance/settle-lankaqr',driverId,{});
+  assert.equal(qr.status,200);
+  const {reference,qrPayload}=qr.body;
+  assert.ok(qrPayload.includes(reference));
+  const send=async amountMinor=>{
+    const body=JSON.stringify({reference,status:'PAID',currency:'LKR',amountMinor,transactionId:'commission-bank-1'});
+    return fetch('http://127.0.0.1:'+apiPort+'/v1/webhooks/lankaqr',{method:'POST',body,
+      headers:{'Content-Type':'application/json','x-lankaqr-signature':createHmac('sha256','local-test').update(body).digest('hex')}});
+  };
+  assert.equal((await send(100)).status,409);
+  assert.equal((await call('GET','/v1/finance',driverId)).body.balance.balanceMinor,12100);
+  for(const result of await Promise.all([send(12100),send(12100)]))assert.equal(result.status,200);
+  assert.equal((await call('GET','/v1/finance',driverId)).body.balance.balanceMinor,0);
 });

@@ -318,3 +318,58 @@ test('Payment matrix: Cash + Tip + 3-way receipt, PayPal LKR->USD + capture + re
   await call('rider', `/v1/trips/${ppTrip.id}/cancel`, { reason: 'Plans changed' });
   await call('driver', '/v1/drivers/me/tracking', { action: 'stop', lease });
 });
+
+test('Tiered wallet ride: quoted surge survives edits, insufficient funds roll back, wait and tip reconcile', async t=>{
+  const old=(await db.query("SELECT * FROM yamu.vehicle_categories WHERE code='standard'")).rows[0];
+  t.after(async()=>{
+    await db.query("UPDATE yamu.vehicle_categories SET first_km_included=$1,first_km_minor=$2,extra_km_minor=$3,per_min_minor=$4,min_fare_minor=$5 WHERE code='standard'",
+      [old.first_km_included,old.first_km_minor,old.extra_km_minor,old.per_min_minor,old.min_fare_minor]);
+  });
+  await db.query("UPDATE yamu.vehicle_categories SET first_km_included=2,first_km_minor=20000,extra_km_minor=5000,per_min_minor=1000,min_fare_minor=120000 WHERE code='standard'");
+  await db.query('UPDATE yamu.service_routes SET surge_percent=150 WHERE id=$1',[routeId]);
+  const dropoff={latitude:7.2596,longitude:80.5977};
+  const quotes=await call('rider','/v1/map-quotes',{routeId,compare:true,pickup:{latitude:7.2906,longitude:80.6337},dropoff});
+  const quote=quotes.body.find(q=>q.categoryCode==='standard');
+  assert.equal(quote.fareMinor,120000);
+  await db.query('UPDATE yamu.service_routes SET surge_percent=100 WHERE id=$1',[routeId]);
+  const credit=amountMinor=>call('admin','/v1/admin/riders/'+riderId+'/wallet',{kind:'topup',amountMinor,note:'wallet test'});
+  const balance=async()=> (await call('rider','/v1/wallet')).body.balanceMinor;
+  await credit(120000);
+  const booking=await call('rider','/v1/trips',{quoteId:quote.id,paymentMethod:'wallet'});
+  assert.equal(booking.status,200,JSON.stringify(booking.body));
+  const id=booking.body.id, path='/v1/trips/'+id;
+  await db.query("UPDATE yamu.trips SET driver_id=$2,status='assigned' WHERE id=$1",[id,driverId]);
+  const preview=async stops=>{
+    const version=(await call('rider',path)).body.version;
+    const result=await call('rider',path+'/route-preview',{version,dropoff,stops});
+    assert.equal(result.status,201,JSON.stringify(result.body));
+    return result.body;
+  };
+  const confirm=revision=>call('rider',path+'/route-confirm',{revision});
+  const longer=await preview([{latitude:7.275,longitude:80.615}]);
+  assert.equal(longer.fareMinor,162000);
+  assert.equal((await confirm(longer.id)).status,409);
+  assert.equal(await balance(),0);
+  await credit(50000);
+  for(const r of await Promise.all([confirm(longer.id),confirm(longer.id)]))assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.equal(await balance(),8000);
+  const shorter=await preview([]);
+  assert.equal(shorter.fareMinor,120000);
+  assert.equal((await confirm(shorter.id)).status,200);
+  assert.equal(await balance(),50000);
+  assert.equal((await call('driver',path+'/arrive',{})).status,200);
+  await db.query(`UPDATE yamu.trips SET arrived_at=now()-interval '7 min',pickup_policy='{"free_minutes":5,"no_show_minutes":10,"wait_minor":1000,"cancel_minor":0}' WHERE id=$1`,[id]);
+  const pin=(await call('rider',path)).body.pickupPin;
+  assert.equal((await call('driver',path+'/start',{pin})).status,200);
+  assert.equal(await balance(),48000);
+  for(let i=0;i<2;i++){
+    assert.equal((await call('driver',path+'/complete',{})).status,200);
+    assert.equal((await call('rider',path+'/tip',{tipMinor:10000})).status,200);
+    assert.equal(await balance(),38000);
+  }
+  for(const role of ['rider','driver','admin']){
+    const ride=(await call(role,path)).body;
+    assert.equal(ride.fareMinor,122000,JSON.stringify(ride));
+    assert.equal(ride.tipMinor,10000);
+  }
+});
