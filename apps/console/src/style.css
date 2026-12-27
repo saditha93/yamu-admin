@@ -570,3 +570,120 @@ h1, h2, h3, .brand strong { font-family: var(--font-display); }
 .broadcast-preview small { color:var(--ink-secondary); }
 .broadcast-sent { margin:0; padding:10px 14px; border-radius:12px; background:#DCFCE7; color:#15803D; font-weight:700; font-size:.9rem; }
 @media(max-width:860px) { .broadcast-form { grid-template-columns:minmax(0,1fr); } }
+
+
+/* === Ceylon Heritage Responsive & Alignment Polish === */
+.surface.matching,
+.finance-page,
+.receipt {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.admin-content {
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+
+.admin-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.panel-head,
+.finance-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.receipt label,
+.finance-card label {
+  display: grid;
+  gap: 5px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  min-width: 0;
+}
+
+.receipt input:not([type="checkbox"]):not([type="radio"]),
+.receipt select,
+.finance-card input:not([type="checkbox"]):not([type="radio"]),
+.finance-card select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: #fff;
+  color: var(--ink);
+  font-size: 0.9rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.receipt input:not([type="checkbox"]):focus,
+.receipt select:focus,
+.finance-card input:not([type="checkbox"]):focus,
+.finance-card select:focus {
+  outline: none;
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px rgba(15, 61, 62, 0.12);
+}
+
+.dashboard-loading {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 16rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  margin: 0 auto;
+}
+
+p.empty {
+  text-align: center;
+  padding: 1.75rem 1rem;
+  color: var(--ink-secondary);
+  background: #FBF8F3;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .admin-topbar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .admin-topbar-title {
+    width: 100%;
+  }
+  .admin-content {
+    padding: 14px;
+  }
+  .panel-head > button,
+  .finance-toolbar > button {
+    width: 100%;
+  }
+  .finance-tabs {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .receipt,
+  .surface.matching {
+    padding: 14px;
+  }
+}
