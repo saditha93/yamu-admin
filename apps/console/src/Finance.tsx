@@ -1,7 +1,7 @@
 import {useEffect,useState,useRef,type FormEvent} from 'react';
 import {icons} from './heritageAssets';
 
-type Balance={driverId:string;name:string;grossMinor:number;commissionMinor:number;discountMinor:number;paidMinor:number;netMinor:number;settledMinor:number;adjustedMinor:number;balanceMinor:number};
+type Balance={driverId:string;name:string;grossMinor:number;commissionMinor:number;discountMinor:number;paidMinor:number;netMinor:number;settledMinor:number;adjustedMinor:number;balanceMinor:number;onlineGrossMinor?:number;onlinePaidMinor?:number;onlinePayableMinor?:number};
 type Entry={id:string;driverId:string;actorId:string;kind:string;amountMinor:number;reference:string;createdAt:string};
 type Data={commissionLimitMinor?:number;balances:Balance[];rates:{code:string;name:string;bps:number}[];entries:Entry[];changes:{code:string;actorId:string;previousBps:number;newBps:number;createdAt:string}[]};
 
@@ -13,7 +13,7 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
-  const [tab,setTab]=useState<'balances'|'rates'|'history'>('balances');
+  const [tab,setTab]=useState<'balances'|'net'|'rates'|'history'>('balances');
   const [query,setQuery]=useState('');
   const [balanceFilter,setBalanceFilter]=useState<'all'|'locked'|'owes'|'owed'>('all');
   const [page,setPage]=useState(1);
@@ -49,6 +49,17 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
       setExpanded('');
       setDraftAmount('');
     }
+  }
+
+  async function autoOffset(driverId:string,driverName:string,offsetMinor:number){
+    if(!window.confirm(`Auto-offset ${money(offsetMinor)} from ${driverName}'s online earnings against their unpaid cash commission?`))return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      setData(await request<Data>('admin/finance/offset',{driverId}));
+      setNotice(`Auto-offset ${money(offsetMinor)} for ${driverName} — cash commission reduced & online payout reconciled.`);
+    }catch(e){
+      setError(e instanceof Error?e.message:'Could not run auto-offset.');
+    }finally{setBusy(false);}
   }
 
   function exportReport(){
@@ -113,13 +124,48 @@ export function Finance({request}:{request:<T>(path:string,body?:object)=>Promis
     </dl>
 
     <div className="finance-tabs" role="group" aria-label="Finance views">
-      {([{id:'balances',label:`Driver Balances (${allBalances.length})`,icon:'cash'},{id:'rates',label:'Commission Rates',icon:'settings'},{id:'history',label:`Transactions (${data?.entries.length??0})`,icon:'receipt'}] as const).map(item=>
+      {([{id:'balances',label:`Driver Balances (${allBalances.length})`,icon:'cash'},{id:'net',label:'Net Settlement',icon:'chart'},{id:'rates',label:'Commission Rates',icon:'settings'},{id:'history',label:`Transactions (${data?.entries.length??0})`,icon:'receipt'}] as const).map(item=>
         <button key={item.id} type="button" className={tab===item.id?'primary':'secondary'} aria-pressed={tab===item.id} onClick={()=>setTab(item.id)}>
           <span aria-hidden="true" className="heritage-icon" dangerouslySetInnerHTML={{__html:icons[item.icon]}}/> {item.label}
         </button>)}
     </div>
 
     {!data&&!error&&<div className="dashboard-loading" role="status"><span aria-hidden="true"/><p>Loading finance ledger…</p></div>}
+
+    {data&&tab==='net'&&<section className="surface finance-card" style={{display:'grid',gap:14}}>
+      <div>
+        <h3 style={{margin:'0 0 4px',color:'#0F3D3E'}}>Unified Net Settlement (Online Earnings vs Cash Commission)</h3>
+        <p style={{margin:0,fontSize:13.5,color:'#526666'}}>Automatically offset a driver's unpaid cash-ride commission against their online (Card / LankaQR / Wallet) earnings before disbursing payouts.</p>
+      </div>
+      {!allBalances.length&&<p className="empty">No driver accounts found.</p>}
+      <div style={{display:'grid',gap:10}}>
+        {allBalances.map(b=>{
+          const cashDue=Math.max(0,b.balanceMinor);
+          const onlinePayable=Math.max(0,b.onlinePayableMinor??0);
+          const offsettable=Math.min(cashDue,onlinePayable);
+          const netPos=onlinePayable-cashDue;
+          return <div key={'net-'+b.driverId} style={{background:'#FBF8F3',border:'1px solid #E5DFD3',borderLeft:`4px solid ${offsettable>0?'#E8A838':netPos<0?'#DC2626':'#0F766E'}`,borderRadius:12,padding:14,display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12}}>
+            <div style={{display:'grid',gap:4}}>
+              <strong style={{fontSize:15,color:'#0F3D3E'}}>{b.name}</strong>
+              <div style={{display:'flex',gap:12,flexWrap:'wrap',fontSize:13,color:'#526666'}}>
+                <span>Online Payable: <strong style={{color:'#065F46'}}>{money(onlinePayable)}</strong></span>
+                <span>Cash Commission Due: <strong style={{color:cashDue>0?'#B45309':'#065F46'}}>{money(cashDue)}</strong></span>
+                <span>Net Position: <strong style={{color:netPos>=0?'#065F46':'#B91C1C'}}>{netPos>=0?`Yamu pays ${money(netPos)}`:`Driver owes ${money(Math.abs(netPos))}`}</strong></span>
+              </div>
+            </div>
+            {offsettable>0 ? (
+              <button type="button" className="primary" disabled={busy} onClick={()=>void autoOffset(b.driverId,b.name,offsettable)}>
+                Auto-Offset {money(offsettable)}
+              </button>
+            ) : (
+              <span style={{padding:'4px 10px',borderRadius:99,fontSize:12,fontWeight:700,background:netPos>=0?'#E4F3EB':'#FEE2E2',color:netPos>=0?'#065F46':'#991B1B'}}>
+                {cashDue===0&&onlinePayable===0?'Balanced':netPos>=0?'Ready for Payout':'Collect Cash / Card'}
+              </span>
+            )}
+          </div>;
+        })}
+      </div>
+    </section>}
 
     {data&&tab==='rates'&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))',gap:14}}>
       {data.rates.map(r=><form key={r.code+':'+r.bps} className="surface finance-card" style={{borderTop:'4px solid #0F3D3E',display:'grid',gap:10}} onSubmit={e=>{e.preventDefault();const values=new FormData(e.currentTarget);void load({action:'rate',code:r.code,bps:Math.round(Number(values.get('rate'))*100)},`Updated ${r.name} commission to ${values.get('rate')}%.`);}}>

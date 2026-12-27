@@ -12,7 +12,7 @@ export type StaffScope='admin'|'dispatch'|'finance'|'support'|'verification';
 export type Actor = { id: string; role: Role; roles?: Role[]; scope?:StaffScope };
 const scopedRoutes:Record<Exclude<StaffScope,'admin'>,RegExp> = {
  dispatch:/^\/v1\/admin\/(?:trips(?:\/[^/]+\/(?:offers|sharing))?|drivers|broadcast|matching|schedules|pickup-policy|concurrent-rides)$/,
- finance:/^\/v1\/admin\/(?:finance|payouts|payments\/trips\/[^/]+\/refund|audit)$/,
+ finance:/^\/v1\/admin\/(?:finance(?:\/offset)?|payouts|payments\/trips\/[^/]+\/refund|audit)$/,
  support:/^\/v1\/admin\/(?:feedback|support|safety|privacy|riders)$/,
  verification:/^\/v1\/admin\/verifications(?:\/[^/]+\/(?:licence|registration|insurance))?$/,
 };
