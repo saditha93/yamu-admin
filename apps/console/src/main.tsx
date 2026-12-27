@@ -851,31 +851,37 @@ function Dispatch({ auth, onSignOut, scope }: { auth: SupabaseClient; onSignOut:
       <div className="admin-main">
         <header className="admin-topbar">
           <div className="admin-topbar-title"><h1 id="dispatch-page-title">{dispatchTitles[section]}</h1></div>
-          <div style={{display:'flex',alignItems:'center',gap:'10px',flexWrap:'wrap'}}>
-            <input
-              type="search"
-              aria-label="Global quick search"
-              placeholder="Quick search rides, drivers, plates…"
-              value={search}
-              onChange={e=>{
-                setSearch(e.target.value);
-                if (e.target.value.trim() && section !== 'rides') {
-                  setFilter('all');
-                  changePage(1);
-                }
-              }}
-              onKeyDown={e=>{
-                if (e.key === 'Enter' && search.trim()) {
-                  const q = search.trim().toLowerCase();
-                  const hitDriver = data?.drivers.some(d => d.displayName.toLowerCase().includes(q) || (d.plate ?? '').toLowerCase().includes(q));
-                  const hitTrip = trips.some(t => t.id.toLowerCase().includes(q) || t.pickup.toLowerCase().includes(q) || t.dropoff.toLowerCase().includes(q));
-                  if (hitTrip) { setFilter('all'); changePage(1); window.location.hash = 'rides'; }
-                  else if (hitDriver) { window.location.hash = 'drivers'; }
-                  else { window.location.hash = 'riders'; }
-                }
-              }}
-              style={{minWidth:'180px',maxWidth:'260px',padding:'6px 10px',borderRadius:'8px',border:'1px solid var(--border)'}}
-            />
+          <div style={{display:'flex',alignItems:'center',gap:'10px',flexWrap:'wrap',flex:1,justifyContent:'flex-end'}}>
+            <div style={{position:'relative',display:'flex',alignItems:'center',width:'clamp(250px, 34vw, 390px)',maxWidth:'100%'}}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#526666" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{position:'absolute',left:'12px',pointerEvents:'none'}}>
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+              <input
+                type="search"
+                aria-label="Global quick search"
+                placeholder="Search rides, drivers, plates, riders…"
+                value={search}
+                onChange={e=>{
+                  setSearch(e.target.value);
+                  if (e.target.value.trim() && section !== 'rides') {
+                    setFilter('all');
+                    changePage(1);
+                  }
+                }}
+                onKeyDown={e=>{
+                  if (e.key === 'Enter' && search.trim()) {
+                    const q = search.trim().toLowerCase();
+                    const hitDriver = data?.drivers.some(d => d.displayName.toLowerCase().includes(q) || (d.plate ?? '').toLowerCase().includes(q));
+                    const hitTrip = trips.some(t => t.id.toLowerCase().includes(q) || t.pickup.toLowerCase().includes(q) || t.dropoff.toLowerCase().includes(q));
+                    if (hitTrip) { setFilter('all'); changePage(1); window.location.hash = 'rides'; }
+                    else if (hitDriver) { window.location.hash = 'drivers'; }
+                    else { window.location.hash = 'riders'; }
+                  }
+                }}
+                style={{width:'100%',padding:'8px 34px 8px 36px',borderRadius:'12px',border:'1.5px solid var(--border)',background:'#FBF8F3',fontSize:'13.5px',color:'#172626',outline:'none'}}
+              />
+              {!!search&&<button type="button" aria-label="Clear search" onClick={()=>setSearch('')} style={{position:'absolute',right:'8px',border:'none',background:'transparent',color:'#526666',cursor:'pointer',fontSize:'16px',lineHeight:1,padding:'4px'}}>×</button>}
+            </div>
             {(section==='overview'||section==='rides')&&<div className="refresh">
               {section==='overview'&&<span>{data?'Updated at '+time.format(data.checkedAt):'Connecting…'}</span>}
               <button className="secondary admin-icon-button" aria-label="Refresh rides" title="Refresh rides" onClick={()=>setRefresh(value=>value+1)}><Glyph name="refresh"/></button>

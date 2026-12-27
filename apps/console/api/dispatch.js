@@ -1,15 +1,74 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 
-const documentPath = /^admin\/verifications\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/(licence|registration|insurance)$/;
-const reads = new Set(['admin/staff','admin/privacy','admin/promotions','admin/concurrent-rides','admin/pickup-policy','admin/finance','admin/categories','admin/safety','admin/google-maps-usage','admin/schedules','admin/places', 'admin/verifications', 'me', 'admin/trips', 'admin/drivers', 'admin/matching', 'admin/map-settings']);
-const sharing = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/sharing$/i;
-const offer = /^admin\/trips\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/offers$/i;
+const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
+const documentPath = new RegExp(`^admin/verifications/${uuid}/(licence|registration|insurance)$`, 'i');
+const driverPhotos = new RegExp(`^admin/drivers/${uuid}/photos$`, 'i');
+const sharing = new RegExp(`^admin/trips/${uuid}/sharing$`, 'i');
+const offer = new RegExp(`^admin/trips/${uuid}/offers$`, 'i');
+const riderAction = new RegExp(`^admin/riders/${uuid}/(status|wallet)$`, 'i');
+const tripRefund = new RegExp(`^admin/payments/trips/${uuid}/refund$`, 'i');
+
+const reads = new Set([
+  'me',
+  'admin/trips',
+  'admin/drivers',
+  'admin/riders',
+  'admin/audit',
+  'admin/roles',
+  'admin/staff',
+  'admin/settings',
+  'admin/packages',
+  'admin/payouts',
+  'admin/landmarks',
+  'admin/matching',
+  'admin/map-settings',
+  'admin/categories',
+  'admin/promotions',
+  'admin/finance',
+  'admin/verifications',
+  'admin/places',
+  'admin/schedules',
+  'admin/safety',
+  'admin/privacy',
+  'admin/pickup-policy',
+  'admin/concurrent-rides',
+  'admin/google-maps-usage',
+]);
+
+const writes = new Set([
+  'staff/redeem',
+  'admin/staff',
+  'admin/roles',
+  'admin/settings',
+  'admin/packages',
+  'admin/payouts',
+  'admin/landmarks',
+  'admin/pricing-plans',
+  'admin/broadcast',
+  'admin/privacy',
+  'admin/promotions',
+  'admin/concurrent-rides',
+  'admin/pickup-policy',
+  'admin/finance',
+  'admin/categories',
+  'admin/safety',
+  'admin/schedules',
+  'admin/places',
+  'admin/feedback',
+  'admin/support',
+  'admin/verifications',
+  'admin/matching',
+  'admin/map-settings',
+]);
 
 export default {
   async fetch(request) {
-    const path = new URL(request.url).searchParams.get('path');
-    const allowed = request.method === 'GET' ? reads.has(path) || documentPath.test(path) || sharing.test(path)
-      : request.method === 'POST' && (path === 'staff/redeem' || path === 'admin/staff' || path === 'admin/privacy' || path === 'admin/promotions' || path === 'admin/concurrent-rides' || path === 'admin/pickup-policy' || path === 'admin/finance' || path === 'admin/categories' || path === 'admin/safety' || path === 'admin/schedules' || path === 'admin/places' || path === 'admin/feedback' || path === 'admin/support' || path === 'admin/verifications' || offer.test(path) || sharing.test(path) || path === 'admin/matching' || path === 'admin/map-settings');
+    const path = new URL(request.url).searchParams.get('path') ?? '';
+    const allowed = request.method === 'GET'
+      ? reads.has(path) || documentPath.test(path) || driverPhotos.test(path) || sharing.test(path)
+      : request.method === 'POST' && (
+          writes.has(path) || offer.test(path) || sharing.test(path) || riderAction.test(path) || tripRefund.test(path)
+        );
     if (process.env.VERCEL_TARGET_ENV !== 'staging' || !allowed) {
       return new Response(null, { status: 404 });
     }
@@ -30,7 +89,7 @@ export default {
         },
         body: request.method === 'POST' ? await request.text() : undefined,
         redirect: 'manual',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(10000),
       });
       if (response.headers.get('content-type')?.includes('application/json')) {
         return new Response(response.body, {
