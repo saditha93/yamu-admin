@@ -1,7 +1,7 @@
 // Local-only. Never migrate, truncate or seed the supplied database.
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {createServer} from 'node:http';
+import {Agent,createServer,request} from 'node:http';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -62,12 +62,31 @@ async function batch(tasks){
  if(failed)throw failed.reason;
  return results.map(item=>item.value);
 }
+// Reuse a bounded set of connections. Requests queued for a socket still
+// count toward latency and the deadline, including synchronized GPS bursts.
+const transport=new Agent({keepAlive:true,maxSockets:64,maxFreeSockets:64});
 async function call(label,token,path,body){
  const start=performance.now();
- const res=await fetch(base+'/v1/'+path,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(10000),
-  headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
- const data=await res.json();
- assert.equal(res.status,path==='quotes'?201:200,label+' returned '+res.status);
+ const {status,data}=await new Promise((resolve,reject)=>{
+  const payload=body===undefined?undefined:JSON.stringify(body);
+  const req=request(base+'/v1/'+path,{
+   agent:transport,method:payload===undefined?'GET':'POST',signal:AbortSignal.timeout(10000),
+   headers:{authorization:'Bearer '+token,'content-type':'application/json',
+    ...(payload===undefined?{}:{'content-length':Buffer.byteLength(payload)})},
+  },res=>{
+   res.setEncoding('utf8');
+   let json='';
+   res.on('data',chunk=>{json+=chunk;});
+   res.on('error',reject);
+   res.on('end',()=>{
+    try{resolve({status:res.statusCode,data:JSON.parse(json)});}
+    catch(error){reject(error);}
+   });
+  });
+  req.on('error',reject);
+  req.end(payload);
+ }).catch(error=>{throw new Error(label+' request failed',{cause:error});});
+ assert.equal(status,path==='quotes'?201:200,label+' returned '+status);
  record(label,performance.now()-start);
  return data;
 }
@@ -287,6 +306,7 @@ try{
  await setup();
  await benchmark();
 }finally{
+ transport.destroy();
  if(api&&api.exitCode===null&&api.signalCode===null){
   const done=once(api,'exit');
   api.kill();
