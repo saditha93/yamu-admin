@@ -167,7 +167,7 @@ before(async () => {
       SUPABASE_URL: `http://127.0.0.1:${authPort}`,
       SUPABASE_JWKS_URL: `http://127.0.0.1:${authPort}/jwks`,
       PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
-      FREE_MAPS_FALLBACK: '1',
+      NODE_ENV: 'test',
       GOOGLE_ROUTES_KEY: '',
       GOOGLE_GEOCODING_KEY: '',
       OSRM_BASE_URL: `http://127.0.0.1:${extPort}`,
@@ -269,6 +269,23 @@ test('Payment matrix: Cash + Tip + 3-way receipt, PayPal LKR->USD + capture + re
   assert.equal((await call('driver', `/v1/trips/${cashTrip.id}/complete`, {})).status, 200); // idempotent
   assert.equal((await call('rider', `/v1/trips/${cashTrip.id}/tip`, { tipMinor: 50000 })).body.tipMinor, 50000);
 
+  async function verifyReceipt(method,status){
+    for(const role of ['rider','driver']){
+      const entry=(await call(role,'/v1/history')).body.items.find(item=>item.id===cashTrip.id);
+      assert.equal(entry.paymentMethod,method);
+      assert.equal(entry.paymentStatus,status);
+      assert.equal(entry.tipMinor,50000);
+      assert.equal(entry.fareMinor,cashTrip.fareMinor);
+      assert.ok(entry.cashRecordedAt);
+    }
+  }
+  await verifyReceipt('cash',null);
+  const performance = await call('admin', '/v1/admin/enterprise/performance');
+  assert.equal(performance.status, 200);
+  const driver = performance.body.find(row => row.driverId === driverId);
+  assert.ok(driver.offersAccepted >= 1);
+  assert.ok(driver.tripsCompleted >= 1);
+
   // 3. PayPal Card Transaction (Live FX 325.5 LKR/USD -> Return Capture -> MFA Admin Refund)
   const qPp = (await call('rider', '/v1/quotes', { routeId })).body.id;
   const ppTrip = (await call('rider', '/v1/trips', { quoteId: qPp, paymentMethod: 'card' })).body;
@@ -315,6 +332,26 @@ test('Payment matrix: Cash + Tip + 3-way receipt, PayPal LKR->USD + capture + re
   assert.equal(expRes.status, 200);
   assert.equal((await call('rider', `/v1/trips/${cashTrip.id}`)).body.paymentStatus, 'failed');
 
+  // Exercise historical states on the isolated completed fixture, then restore it.
+  try{
+    for(const method of ['card','lankaqr','wallet']){
+      await db.query('UPDATE yamu.trips SET payment_method=$2 WHERE id=$1',[cashTrip.id,method]);
+      for(const state of ['pending','failed','paid','refunded']){
+        await db.query('UPDATE yamu.trip_payments SET status=$2 WHERE trip_id=$1',[cashTrip.id,state]);
+        await verifyReceipt(method,method==='wallet'?'paid':state);
+      }
+    }
+  }finally{
+    await db.query("UPDATE yamu.trips SET payment_method='cash' WHERE id=$1",[cashTrip.id]);
+    await db.query("UPDATE yamu.trip_payments SET status='failed' WHERE trip_id=$1",[cashTrip.id]);
+  }
+  const snapshot=await call('admin','/v1/admin/finance/reports',{
+    action:'list',source:'paypal',period:new Date(Date.now()+19800000).toISOString().slice(0,7)
+  });
+  const order=snapshot.body.rows.find(row=>row.reference===ppOrder.body.sessionId);
+  assert.equal(order.currency,'USD');
+  assert.equal(order.amountMinor,Math.round(ppOrder.body.settledAmount*100));
+  assert.equal(order.status,'refunded');
   await call('rider', `/v1/trips/${ppTrip.id}/cancel`, { reason: 'Plans changed' });
   await call('driver', '/v1/drivers/me/tracking', { action: 'stop', lease });
 });
@@ -335,7 +372,12 @@ test('Tiered wallet ride: quoted surge survives edits, insufficient funds roll b
   const credit=amountMinor=>call('admin','/v1/admin/riders/'+riderId+'/wallet',{kind:'topup',amountMinor,note:'wallet test'});
   const balance=async()=> (await call('rider','/v1/wallet')).body.balanceMinor;
   await credit(120000);
-  const booking=await call('rider','/v1/trips',{quoteId:quote.id,paymentMethod:'wallet'});
+  const bookWallet=()=>call('rider','/v1/trips',{quoteId:quote.id,paymentMethod:'wallet'});
+  const [booking,retry]=await Promise.all([bookWallet(),bookWallet()]);
+  assert.equal(retry.status,200);
+  assert.equal(retry.body.id,booking.body.id);
+  assert.equal(await balance(),0);
+  assert.equal((await call('rider','/v1/trips',{quoteId:quote.id,paymentMethod:'cash'})).status,409);
   assert.equal(booking.status,200,JSON.stringify(booking.body));
   const id=booking.body.id, path='/v1/trips/'+id;
   await db.query("UPDATE yamu.trips SET driver_id=$2,status='assigned' WHERE id=$1",[id,driverId]);
@@ -372,4 +414,289 @@ test('Tiered wallet ride: quoted surge survives edits, insufficient funds roll b
     assert.equal(ride.fareMinor,122000,JSON.stringify(ride));
     assert.equal(ride.tipMinor,10000);
   }
+});
+
+test('Package quote, withdrawal, locked tariff, extra distance and settlement across roles',async()=>{
+  const packageId=(await db.query(`INSERT INTO yamu.ride_packages(code,name,kind,hours,included_km,extra_km_minor,base_fare_minor)
+    VALUES('QA_CITY','City hire','hourly',2,10,5000,100000) RETURNING id`)).rows[0].id;
+  const dropoff={latitude:7.2596,longitude:80.5977};
+  const input={routeId,compare:true,pickup:{latitude:7.2906,longitude:80.6337},dropoff,packageId};
+  const quote=()=>call('rider','/v1/map-quotes',input);
+  const response=await quote();
+  assert.equal(response.body.length,1,JSON.stringify(response.body));
+  const [q]=response.body;
+  assert.equal(q.fareMinor,100000);
+  assert.equal(q.ridePackage.id,packageId);
+  const book=()=>call('rider','/v1/trips',{quoteId:q.id,paymentMethod:'cash'});
+  await db.query('UPDATE yamu.ride_packages SET enabled=false WHERE id=$1',[packageId]);
+  assert.equal((await quote()).status,409);
+  assert.equal((await book()).status,409);
+  await db.query('UPDATE yamu.ride_packages SET enabled=true,extra_km_minor=9000 WHERE id=$1',[packageId]);
+  const booking=await book();
+  assert.ok(booking.body.id,JSON.stringify(booking.body));
+  const id=booking.body.id,path='/v1/trips/'+id;
+  await db.query("UPDATE yamu.trips SET driver_id=$2,status='assigned' WHERE id=$1",[id,driverId]);
+  const version=async()=> (await call('rider',path)).body.version;
+  const preview=await call('rider',path+'/route-preview',{version:await version(),dropoff,stops:[{latitude:7.275,longitude:80.615}]});
+  assert.equal(preview.body.fareMinor,126000,JSON.stringify(preview.body));
+  assert.equal((await call('rider',path+'/route-confirm',{revision:preview.body.id})).status,200);
+  assert.equal((await call('driver',path+'/arrive',{})).status,200);
+  const pin=(await call('rider',path)).body.pickupPin;
+  assert.equal((await call('driver',path+'/start',{pin})).status,200);
+  assert.equal((await call('driver',path+'/stop-complete',{version:await version()})).status,200);
+  assert.equal((await call('driver',path+'/complete',{})).status,200);
+  for(const role of ['rider','driver','admin']){
+    const ride=(await call(role,path)).body;
+    assert.equal(ride.fareMinor,126000);
+    assert.match(ride.categoryName,/City hire/);
+    assert.equal(ride.mapDetails.ridePackage.extraKmMinor,5000);
+    if(role!=='admin'){
+      const entry=(await call(role,'/v1/history')).body.items.find(item=>item.id===id);
+      assert.equal(entry.categoryName,ride.categoryName);
+      if(role==='rider'){
+        assert.equal(entry.mapDetails.packageId,packageId);
+        assert.equal(entry.mapDetails.stops.length,1);
+      }else assert.equal(entry.mapDetails,null);
+    }
+  }
+});
+
+test('Package scheduling respects availability, vehicle, local places and tariff limits',async()=>{
+  const {roadFare}=await import('../dist/pricing.js');
+  const rates={baseMinor:70000,perKmMinor:10000,ridePackage:{hours:1,includedKm:10}};
+  assert.equal(roadFare(rates,{meters:5000,durationSeconds:3600}),70000);
+  assert.equal(roadFare(rates,{meters:10250,durationSeconds:3600}),72500);
+  assert.throws(()=>roadFare(rates,{meters:5000,durationSeconds:3601}),/duration/);
+  const body={code:'QA_AIR',kind:'airport',name:'Airport hire',categoryCode:'standard',hours:3,includedKm:20,extraKmMinor:15000,baseFareMinor:250000};
+  assert.equal((await call('admin','/v1/admin/packages',{...body,categoryCode:'nonexistent'})).status,409);
+  const created=await call('admin','/v1/admin/packages',body);
+  assert.equal(created.status,200,JSON.stringify(created.body));
+  const pkg=created.body.find(p=>p.code===body.code);
+  await db.query('UPDATE yamu.service_routes SET schedule_enabled=true,lead_minutes=15 WHERE id=$1',[routeId]);
+  const input={routeId,packageId:pkg.id,pickup:{latitude:7.2906,longitude:80.6337},dropoff:{latitude:7.2596,longitude:80.5977},dropoffLabel:'Airport hire gate'};
+  assert.equal((await call('rider','/v1/map-quotes',{...input,categoryCode:'van'})).status,409);
+  const q=await call('rider','/v1/map-quotes',input);
+  const reserve=()=>call('rider','/v1/schedules',{quoteId:q.body.id,pickupAt:new Date(Date.now()+3600000).toISOString()});
+  const toggle=enabled=>call('admin','/v1/admin/packages',{id:pkg.id,enabled});
+  await toggle(false);
+  assert.equal((await reserve()).status,409);
+  await toggle(true);
+  const reserved=await reserve();
+  assert.equal(reserved.status,201,JSON.stringify(reserved.body));
+  assert.match(reserved.body[0].categoryName,/Airport hire/);
+  assert.equal(reserved.body[0].fareMinor,250000);
+  const search=await call('rider','/v1/map-address',{routeId,address:input.dropoffLabel});
+  assert.equal(search.body[0].label,input.dropoffLabel);
+  await call('rider','/v1/schedules/'+reserved.body[0].id+'/cancel',{});
+});
+
+test('offer breaks count explicit declines once, protect dispatch and release automatically',async()=>{
+  const settings='/v1/admin/settings',track='/v1/drivers/me/tracking';
+  const enable={offerBreakEnabled:true,offerBreakThreshold:2,offerBreakMinutes:4};
+  assert.equal((await call('driver',settings,enable)).status,403);
+  assert.equal((await call('admin',settings,{...enable,offerBreakThreshold:1})).status,400);
+  assert.equal((await call('admin',settings,enable)).status,200);
+  const {lease}=(await call('driver',track,{action:'start'})).body;
+  await call('driver',track,{action:'fix',lease,point:{latitude:7.291,longitude:80.634,capturedAt:Date.now()}});
+  const status=async()=> (await call('driver',track)).body;
+  const offers=async()=> (await call('driver','/v1/drivers/me/offers')).body;
+  const book=async()=>{
+    const quoteId=(await call('rider','/v1/quotes',{routeId})).body.id;
+    const trip=await call('rider','/v1/trips',{quoteId,paymentMethod:'cash'});
+    assert.equal(trip.status,200,JSON.stringify(trip.body));
+    return trip.body.id;
+  };
+  const cancel=id=>call('rider','/v1/trips/'+id+'/cancel',{reason:'Plans changed'});
+  const manual=id=>call('admin','/v1/admin/trips/'+id+'/offers',{driverId});
+  async function decline(){
+    const id=await book();
+    const [offer]=await offers();
+    assert.ok(offer);
+    const respond=()=>call('driver','/v1/offers/'+offer.id+'/decline',{});
+    assert.deepEqual((await Promise.all([respond(),respond()])).map(x=>x.status),[200,200]);
+    assert.equal((await cancel(id)).status,200);
+  }
+  try{
+    await decline();
+    assert.equal((await status()).offerResumeAt,null);
+    await db.query("UPDATE yamu.offer_breaks SET declined_at=ARRAY[now()-interval '16 minutes'] WHERE driver_id=$1",[driverId]);
+    await decline();
+    assert.equal((await status()).offerResumeAt,null);
+    await decline();
+    const paused=await status();
+    assert.equal(paused.sharing,true);
+    assert.ok(Date.parse(paused.offerResumeAt)>Date.now()+180000);
+    const id=await book();
+    assert.deepEqual(await offers(),[]);
+    assert.equal((await manual(id)).status,409);
+    assert.equal((await call('admin','/v1/admin/drivers')).body.find(d=>d.id===driverId).available,false);
+    await db.query("UPDATE yamu.offer_breaks SET resume_at=now()-interval '1 second' WHERE driver_id=$1",[driverId]);
+    assert.equal((await status()).offerResumeAt,null);
+    const offer=await manual(id);
+    assert.ok(offer.body.id,JSON.stringify(offer.body));
+    await db.query("UPDATE yamu.offer_breaks SET resume_at=now()+interval '1 minute' WHERE driver_id=$1",[driverId]);
+    assert.equal((await call('driver','/v1/offers/'+offer.body.id+'/accept',{})).status,409);
+    await call('admin',settings,{offerBreakEnabled:false});
+    assert.equal((await status()).offerResumeAt,null);
+    assert.equal((await call('driver','/v1/offers/'+offer.body.id+'/accept',{})).status,200);
+    await cancel(id);
+  }finally{
+    await call('admin',settings,{offerBreakEnabled:false});
+  }
+});
+
+test('release before arrival preserves wallet debit and search timeout refunds exactly once',async()=>{
+  const track='/v1/drivers/me/tracking';
+  const {lease}=(await call('driver',track,{action:'start'})).body;
+  await call('driver',track,{action:'fix',lease,point:{latitude:7.291,longitude:80.634,capturedAt:Date.now()}});
+  const balance=async()=> (await call('rider','/v1/wallet')).body.balanceMinor;
+  await call('admin','/v1/admin/riders/'+riderId+'/wallet',{kind:'topup',amountMinor:250000,note:'redispatch check'});
+  const before=await balance();
+  const quoteId=(await call('rider','/v1/quotes',{routeId})).body.id;
+  const ride=(await call('rider','/v1/trips',{quoteId,paymentMethod:'wallet'})).body;
+  const path='/v1/trips/'+ride.id;
+  const [offer]=(await call('driver','/v1/drivers/me/offers')).body;
+  const assigned=(await call('driver','/v1/offers/'+offer.id+'/accept',{})).body;
+  const release=()=>call('driver',path+'/release',{version:assigned.version,reason:'pickup'});
+  assert.equal((await release()).status,200);
+  assert.equal(await balance(),before-ride.fareMinor);
+  assert.equal((await call('rider',path)).body.status,'requested');
+  await db.query("UPDATE yamu.trips SET updated_at=now()-interval '6 minutes' WHERE id=$1",[ride.id]);
+  const results=await Promise.all([call('rider',path),call('admin',path),release()]);
+  assert.equal(results[0].body.status,'cancelled');
+  assert.equal(results[1].body.cancellationMinor,0);
+  assert.equal(results[2].status,200);
+  assert.equal(await balance(),before);
+  const refunds=await db.query("SELECT amount_minor FROM yamu.rider_wallet_entries WHERE trip_id=$1 AND kind='refund'",[ride.id]);
+  assert.deepEqual(refunds.rows,[{amount_minor:ride.fareMinor}]);
+});
+
+test('release monitoring warns before pausing, protects appeals and restores dispatch',async()=>{
+  const policy='/v1/admin/release-policy',appeals='/v1/drivers/me/release-appeals';
+  const track='/v1/drivers/me/tracking';
+  const config={action:'policy',enabled:true,threshold:1,minimum:2,minutes:10};
+  const settings=body=>call('admin',policy,body);
+  const status=async()=> (await call('driver',track)).body;
+  const online=async()=>{
+    const {lease}=(await call('driver',track,{action:'start'})).body;
+    await call('driver',track,{action:'fix',lease,point:{latitude:7.291,longitude:80.634,capturedAt:Date.now()}});
+  };
+  const book=async()=>{
+    const quoteId=(await call('rider','/v1/quotes',{routeId})).body.id;
+    const ride=await call('rider','/v1/trips',{quoteId,paymentMethod:'cash'});
+    assert.equal(ride.status,200,JSON.stringify(ride.body));
+    return ride.body.id;
+  };
+  const cancel=id=>call('rider','/v1/trips/'+id+'/cancel',{reason:'Plans changed'});
+  async function release(){
+    await online();
+    const id=await book();
+    const [offer]=(await call('driver','/v1/drivers/me/offers')).body;
+    assert.ok(offer);
+    const ride=(await call('driver','/v1/offers/'+offer.id+'/accept',{})).body;
+    const retry=()=>call('driver','/v1/trips/'+id+'/release',{version:ride.version,reason:'vehicle'});
+    assert.deepEqual((await Promise.all([retry(),retry()])).map(r=>r.status),[200,200]);
+    await cancel(id);
+    return (await status()).releaseCase;
+  }
+  assert.equal((await settings()).body.policy.enabled,false);
+  assert.equal((await call('driver',policy)).status,403);
+  assert.equal((await call('rider',policy,config)).status,403);
+  assert.equal((await settings({...config,minutes:0})).status,400);
+  assert.equal((await settings(config)).status,200);
+  try{
+    const first=await release();
+    assert.equal(first.until,null);
+    const second=await release();
+    assert.ok(Date.parse(second.until)>Date.now()+500000);
+    assert.equal(second.releases,first.releases+1);
+    const report=(await settings()).body;
+    assert.equal(report.cases.length,2);
+    assert.equal(report.rates.find(r=>r.name==='Matrix Driver').releases,second.releases);
+    await online();
+    const id=await book();
+    assert.deepEqual((await call('driver','/v1/drivers/me/offers')).body,[]);
+    const manual=()=>call('admin','/v1/admin/trips/'+id+'/offers',{driverId});
+    assert.equal((await manual()).status,409);
+    const appeal={id:second.id,message:'The vehicle needed repairs.'};
+    assert.equal((await call('rider',appeals,appeal)).status,403);
+    assert.equal((await call('driver',appeals,{...appeal,id:randomUUID()})).status,409);
+    assert.equal((await call('driver',appeals,appeal)).status,200);
+    assert.equal((await call('driver',appeals,appeal)).status,200);
+    assert.equal((await call('driver',appeals,{...appeal,message:'changed'})).status,409);
+    assert.equal((await settings()).body.cases[0].appeal,appeal.message);
+    const review={action:'review',id:second.id,decision:'uphold',response:'Reviewed by dispatch'};
+    assert.equal((await settings(review)).status,200);
+    assert.equal((await manual()).status,409);
+    assert.equal((await settings({...review,decision:'excuse'})).status,200);
+    assert.equal((await settings(review)).status,409);
+    assert.equal((await status()).releaseCase.decision,'excuse');
+    assert.equal((await manual()).status,200);
+    await cancel(id);
+    const third=await release();
+    assert.equal(third.releases,second.releases);
+    assert.ok(third.until);
+    await settings({...config,enabled:false});
+    assert.equal((await status()).releaseCase,null);
+    await settings(config);
+    assert.equal((await release()).until,null);
+  }finally{await settings({...config,enabled:false});}
+});
+
+test('Settlement statements carry balances forward and restrict account access',async()=>{
+ const period=new Date(Date.now()+19800000).toISOString().slice(0,7);
+ const driver='/v1/finance/statement',staff='/v1/admin/finance/statement';
+ const view=()=>call('driver',driver,{period});
+ assert.equal((await call('rider',driver,{period})).status,403);
+ assert.equal((await call('driver',staff,{driverId,period})).status,403);
+ assert.equal((await call('driver',driver,{driverId,period})).status,400);
+ assert.equal((await call('driver',driver,{period:'2026-13'})).status,400);
+ assert.equal((await call('admin',staff,{period,driverId:riderId})).status,404);
+ await db.query(`INSERT INTO yamu.finance_events(id,driver_id,actor_id,kind,amount_minor,reference,created_at)
+ VALUES(gen_random_uuid(),$1,$2,'adjustment',710,'Opening', '2021-01-31T18:29:59Z'),
+ (gen_random_uuid(),$1,$2,'settlement',-350,'Closing', '2021-01-31T18:30:00Z')`,[driverId,adminId]);
+ const feb=(await call('driver',driver,{period:'2021-02'})).body;
+ assert.equal(feb.openingCash,710);
+ assert.equal(feb.closingCash,360);
+ assert.equal(feb.entries.length,1);
+ const result=await view();
+ assert.equal(result.status,200);
+ assert.deepEqual(result.body,(await call('admin',staff,{driverId,period})).body);
+ const {balance}=(await call('driver','/v1/finance')).body;
+ const s=result.body;
+ assert.equal(s.closingCash,balance.balanceMinor);
+ assert.equal(s.closingOnline,balance.onlineGrossMinor-balance.onlinePaidMinor);
+ assert.equal(s.entries.reduce((v,e)=>v+e.online,s.openingOnline),s.closingOnline);
+ assert.equal(s.entries.reduce((v,e)=>v+e.cash,s.openingCash),s.closingCash);
+});
+
+test('Reconciliation checks both sides, preserves snapshots and audits concurrent decisions without moving money',async()=>{
+ const period='2021-03',source='bank';
+ const path='/v1/admin/finance/reports',list={action:'list',period,source};
+ const run=body=>call('admin',path,body);
+ for(const role of ['rider','driver'])assert.equal((await call(role,path,list)).status,403);
+ await db.query(`INSERT INTO yamu.driver_payouts(driver_id,actor_id,reference,amount_minor,paid_at,is_offset)
+ SELECT $1,$2,'REF-'||i,1000,'2021-03-15',i=7 FROM generate_series(1,7) i`,[driverId,adminId]);
+ const before=(await run(list)).body;
+ assert.equal(before.rows.length,6);
+ const item={currency:'LKR',amountMinor:1000,status:'paid'};
+ const items=[1,2,3,4,5,5,8].map(n=>({...item,reference:'REF-'+n}));
+ items[1].currency='USD';items[2].amountMinor=990;items[3].status='failed';
+ const compare={...list,action:'compare',items};
+ assert.equal((await run({...compare,items:[{...items[0],amountMinor:0}]})).status,400);
+ const {id,rows}= (await run(compare)).body;
+ assert.deepEqual(rows.map(r=>r.result),['Matched','Currency mismatch','Amount mismatch','Status mismatch','Duplicate reference','Missing externally','Missing in Yamu']);
+ const review={action:'review',id,revision:0,closed:true,note:'Escalated to finance'};
+ const attempts=await Promise.all([run(review),run(review)]);
+ assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+ assert.equal((await run({...review,closed:false,revision:1})).body.closed,false);
+ assert.deepEqual((await run({action:'view',id})).body.rows,rows);
+ assert.deepEqual((await run(list)).body.rows,before.rows);
+ assert.equal((await db.query("SELECT count(*)::int n FROM yamu.staff_access_events WHERE detail LIKE $1",['%'+id+'%'])).rows[0].n,3);
+ await db.query("UPDATE yamu.staff_access SET scope='finance' WHERE account_id=$1",[adminId]);
+ try{
+  assert.equal((await run(list)).status,200);
+  await db.query("UPDATE yamu.staff_access SET scope='dispatch' WHERE account_id=$1",[adminId]);
+  assert.equal((await run(list)).status,403);
+ }finally{await db.query("UPDATE yamu.staff_access SET scope='admin' WHERE account_id=$1",[adminId]);}
 });

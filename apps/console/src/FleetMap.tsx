@@ -7,6 +7,7 @@ export type FleetDriver = {
   vehicle?: string | null;
   plate?: string | null;
   available: boolean;
+  offerResumeAt?: string | null;
   online?: boolean;
   latitude?: number | null;
   longitude?: number | null;
@@ -155,7 +156,7 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
         <div>
           <h2>Live fleet map</h2>
           <small className="queue-subtotal">
-            {liveDrivers.length} online with fresh GPS (&lt;60s) · {activeTripPins.length} active trip pins
+            {liveDrivers.length} online with fresh GPS (&lt;30s) · {activeTripPins.length} active trip pins
           </small>
         </div>
         <div className="filters" role="group" aria-label="Filter fleet by category">
@@ -239,7 +240,7 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
               className={'fleet-marker' + (selected?.id === d.id ? ' selected' : '')}
               style={{ left: `${pos.x}%`, top: `${pos.y}%`, borderColor: color }}
               onClick={() => setSelectedId(d.id)}
-              title={`${d.displayName} · ${d.available ? 'Available' : 'On trip'} · ${freshness(d.capturedAt)}`}
+              title={`${d.displayName} · ${d.offerResumeAt ? 'Offers paused' : d.available ? 'Available' : 'On trip'} · ${freshness(d.capturedAt)}`}
             >
               <span className="fleet-marker-dot" style={{ background: d.available ? '#10B981' : '#F59E0B' }} />
               <span>{d.displayName.split(' ')[0]}</span>
@@ -260,7 +261,7 @@ export function FleetMap({ drivers, trips }: { drivers: FleetDriver[]; trips: Ac
           <strong>{selected.displayName}</strong>
           <span>{selected.vehicle ? `${selected.vehicle}${selected.plate ? ' · ' + selected.plate : ''}` : selected.categoryCode ?? 'Standard'}</span>
           <span className={'status ' + (selected.available ? 'completed' : 'in_progress')}>
-            {selected.available ? 'Available' : 'On trip'}
+            {selected.offerResumeAt ? 'Offers resume at '+new Date(selected.offerResumeAt).toLocaleTimeString() : selected.available ? 'Available' : 'On trip'}
           </span>
           <small>GPS: {freshness(selected.capturedAt)} ({selected.latitude?.toFixed(4)}, {selected.longitude?.toFixed(4)})</small>
         </div>

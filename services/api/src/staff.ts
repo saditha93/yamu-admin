@@ -14,7 +14,7 @@ export class StaffController {
  @Header('Cache-Control','private, no-store')
  async list(@Req(){actor}:ActorRequest){
   if(actor.role!=='dispatcher'||actor.scope!=='admin')throw new ForbiddenException();
-  const staff=(await this.db.pool.query(`SELECT a.id,a.display_name AS name,(a.enabled AND s.enabled) AS enabled,s.scope FROM yamu.staff_access s JOIN yamu.accounts a ON a.id=s.account_id ORDER BY a.display_name`)).rows;
+  const staff=(await this.db.pool.query(`SELECT a.id,a.id=$1 AS self,a.display_name AS name,(a.enabled AND s.enabled) AS enabled,s.scope FROM yamu.staff_access s JOIN yamu.accounts a ON a.id=s.account_id ORDER BY a.display_name`,[actor.id])).rows;
   const invites=(await this.db.pool.query(`SELECT id,name,email,scope,expires_at AS "expiresAt",used_at AS "usedAt",revoked_at AS "revokedAt" FROM yamu.staff_invites ORDER BY expires_at DESC LIMIT 100`)).rows;
   return {staff,invites};
  }
@@ -34,13 +34,32 @@ export class StaffController {
   const input=parsed.data;
   if(input.action==='invite'){
    const token=randomBytes(32).toString('base64url');
-   await this.db.pool.query('INSERT INTO yamu.staff_invites(email,name,scope,token_hash,created_by) VALUES($1,$2,$3,$4,$5)',[input.email.toLowerCase(),input.name,input.scope,hash(token),actor.id]);
+   await this.db.transaction(async client=>{
+    const email=input.email.toLowerCase();
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,65))',[email]);
+    await client.query(`UPDATE yamu.staff_invites SET revoked_at=now()
+      WHERE email=$1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()`,[email]);
+    await client.query('INSERT INTO yamu.staff_invites(email,name,scope,token_hash,created_by) VALUES($1,$2,$3,$4,$5)',
+     [email,input.name,input.scope,hash(token),actor.id]);
+    await client.query(`INSERT INTO yamu.staff_access_events(actor_id,target_id,action,detail)
+     VALUES($1,$1,'invitation created',$2)`,[actor.id,input.name+' · '+input.scope]);
+   });
    return {token};
   }
   if(input.action==='revoke'){
-   await this.db.pool.query('UPDATE yamu.staff_invites SET revoked_at=now() WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL',[input.id]);
+   await this.db.transaction(async client=>{
+    const row=(await client.query(`UPDATE yamu.staff_invites SET revoked_at=now()
+     WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now() RETURNING name,scope`,[input.id])).rows[0];
+    if(!row)throw new ConflictException('Invitation is no longer active.');
+    await client.query(`INSERT INTO yamu.staff_access_events(actor_id,target_id,action,detail)
+     VALUES($1,$1,'invitation revoked',$2)`,[actor.id,row.name+' · '+row.scope]);
+   });
   }else{
    await this.db.transaction(async client=>{
+    // Serialize team changes so two admins cannot simultaneously remove one another.
+    await client.query('SELECT pg_advisory_xact_lock(65001)');
+    const allowed=await client.query("SELECT 1 FROM yamu.staff_access WHERE account_id=$1 AND enabled AND scope='admin'",[actor.id]);
+    if(!allowed.rowCount)throw new ForbiddenException();
     const updated=input.action==='scope'
       ? await client.query("UPDATE yamu.staff_access SET scope=$2 WHERE account_id=$1 AND account_id<>$3 RETURNING account_id",[input.id,input.scope,actor.id])
       : await client.query("UPDATE yamu.staff_access SET enabled=$2 WHERE account_id=$1 AND account_id<>$3 RETURNING account_id",[input.id,input.enabled,actor.id]);

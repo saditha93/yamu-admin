@@ -1,0 +1,16 @@
+# Phase 7 · Provider integration status
+
+## 27 December 2026
+
+One approved Rider OTP request to the staging API returned HTTP 200 with a Text.lk provider ID. The recipient confirmed receipt from YamuTaxi. No OTP or phone number is retained here. This checks delivery only. The local tests use simulated Text.lk and Supabase responses to verify session exchange, expiry, wrong-code lockout and replay handling. Complete the next device sign-in privately in the app. The Text.lk demo sender is disabled in the new local build.
+
+The staging Vercel project is **yamu-api**. Text.lk variables were listed, as were PayPal settings. PayHere and LankaQR variables were absent. Keep external financial acceptance pending. No staging payment was created.
+
+## Before provider testing
+
+1. Apply migration 057_provider_reconciliation after 056_verified_settlements when deploying the API. Use the environment variable names in services/api/.env.example. Keep credentials in the server environment. Do not send credentials, OTPs or bank details in chat.
+2. For [PayHere sandbox](https://sandbox.payhere.lk/), configure the merchant ID and domain-specific secret for api-staging.yamu.taxi. Set PUBLIC_API_URL to https://api-staging.yamu.taxi and PAYHERE_SANDBOX to true. Set PAYHERE_APP_ID and PAYHERE_APP_SECRET from a separate refund-authorized merchant app. See [checkout](https://support.payhere.lk/api-&-mobile-sdk/checkout-api) and [refund API](https://support.payhere.lk/api-&-mobile-sdk/refund-api). Checkout uses POST /v1/webhooks/payhere for notifications. A return page is never payment evidence. Enabling PayHere selects it ahead of the existing PayPal fallback.
+3. Verify sandbox approvals, declines, abandoned checkout and duplicate notifications for Rider and Driver. Confirm full Rider refunds in Admin and the provider portal. A concurrent request cannot initiate a second refund. Unknown outcomes retain refund_started_at. Reconcile using the provider transaction record before any retry. A chargeback is a reversal, not a new Admin refund. Driver commission reversals require separate ledger checks.
+4. Ask Bank of Ceylon for LANKAQR merchant acquiring, dynamic per-order QR support for app checkout, test access, bank reference and amount formats, server confirmation/authentication, reversals, refunds and settlement reports. See [LankaPay merchant guidance](https://www.lankapay.net/en/for-business/lanka-qr). A BOC account alone does not establish API connectivity.
+5. Keep LANKAQR_ADAPTER_VERIFIED false. The local contract is a Yamu adapter contract, not a verified BOC protocol. The trusted adapter must authenticate bank evidence and translate to POST /v1/webhooks/lankaqr with status PAID or SUCCESS, reference, transactionId, integer amountMinor, currency LKR and optional tripId for trips. Sign the raw body with the configured HMAC-SHA256 secret as hexadecimal x-lankaqr-signature. Confirm QR payload encoding and reference round-trip against BOC fixtures. Verify wrong amount, repeated transaction, duplicate delivery, delayed confirmation and refund handling. Automatic LankaQR refunds remain unavailable.
+6. Review signed-in Admin and two device receipts, driver earnings and outstanding commission before enabling real funds. Local automation does not certify bank acceptance or device UI.

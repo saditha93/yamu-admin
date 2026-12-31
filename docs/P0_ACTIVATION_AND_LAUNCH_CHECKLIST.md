@@ -1,7 +1,9 @@
 # Yamu Taxi — P0 Activation Guide & Production Launch Checklist
 
+> **27 December 2026 review.** See the [updated handoff](./HANDOFF.md) before activation. Phase 6 corrected SMS lockout and requires session configuration locally. Confirm actual delivery and session creation before activation. Local provider tests use simulated responses. Earlier completion estimates do not establish device or provider sign-off.
+
 **Last Updated:** 2026-12-26 (Sri Lanka Time)  
-**Purpose:** Single source of truth for (1) activating P0 Sri Lanka services whose code is **already deployed** (no code changes needed — just add keys in Vercel), (2) what is **already done** without keys, and (3) what we still need to **apply/complete** in Google Play Console & Production Infrastructure before public launch.
+**Purpose:** Single source of truth for (1) activating P0 Sri Lanka services whose code is **already deployed** (check the handoff before enabling services), (2) what is **already done** without keys, and (3) what we still need to **apply/complete** in Google Play Console & Production Infrastructure before public launch.
 
 ---
 
@@ -14,7 +16,7 @@ Everything below is **already coded, tested, migrated (`001`–`052`), and live*
 - ✅ **OTP Clipboard Auto-Paste:** 1-tap paste & automatic 6-digit code detection on Rider & Driver sign-in.
 - ✅ **P0 Backend & Mobile Code Ready (`051_p0_sms_payhere.sql`, `sms-auth.ts`, `payhere.ts`):**
   - Safely dormant (`enabled: false`) until keys are added to Vercel — nothing breaks while keys are pending.
-  - Verified with `test/p0-textlk-payhere.test.mjs` (Text.lk `+94` OTP flow, rate-limiting, wrong-code lockout, replay guard; PayHere checkout hash, auto-submit HTML, MD5 IPN verification & trip settlement).
+  - Verified with `test/p0-textlk-payhere.test.mjs` (Text.lk `+94` OTP flow, rate-limiting, single wrong-code rejection, replay guard; PayHere checkout hash, auto-submit HTML, MD5 IPN verification & trip settlement).
 - ✅ **All 6 P1 PickMe Parity Features (`050_p1_pickme_features.sql`):** Auto referral wallet credit, Hourly/Outstation packages, live ticking wait-time fee pill, 7d/30d Driver earnings chart & CSV statement, privacy-masked calling, 1-tap Lost Item / Issue.
 - ✅ **All 6 Design & Prototype Polish Items + 24/24 Worst-Case Chaos QA Scenarios Passed.**
 - ✅ **Google Play Console Internal Testing + Automated GitHub Actions Auto-Upload:**
@@ -24,7 +26,7 @@ Everything below is **already coded, tested, migrated (`001`–`052`), and live*
 
 ---
 
-## 2. P0 Key Activation Steps (Flip Live in Vercel — Zero Code Changes Needed)
+## 2. P0 Key Activation Steps (After readiness checks)
 
 Add these environment variables in **Vercel → `yamu-admin` (API project) → Settings → Environment Variables** (select **Preview** for staging, **Production** for prod), then **Redeploy** the API.
 
@@ -62,11 +64,11 @@ Once `enabled: true`, the **Mobile Number (`+94`)** option automatically activat
 | `PAYHERE_MERCHANT_SECRET` | Sandbox Merchant Secret | Live Merchant Secret | ✅ Yes |
 | `PAYHERE_SANDBOX` | `true` | `false` | ✅ Yes |
 
-4. **Callback / IPN URLs (already wired automatically by `payhere.ts`):**
-   - Notify (IPN): `https://api-staging.yamu.taxi/v1/payments/payhere/notify` *(prod: `https://api.yamu.taxi/v1/payments/payhere/notify`)*
+4. **Callback and redirect URLs** are built in `payments.ts` using `PUBLIC_API_URL`, which defaults to staging. Set it explicitly per environment.
+   - Notify (IPN): `https://api-staging.yamu.taxi/v1/webhooks/payhere` *(prod: `https://api.yamu.taxi/v1/webhooks/payhere`)*
    - Return: `https://api-staging.yamu.taxi/v1/payments/payhere/return`
    - Cancel: `https://api-staging.yamu.taxi/v1/payments/payhere/cancel`
-   - Checkout Redirect: `GET /v1/payments/payhere/checkout/:paymentId`
+   - Checkout Redirect: `GET /v1/payments/payhere/redirect/:orderId`
 
 **How to verify after Vercel redeploy:**
 - Book a test ride in Rider app with **Card** selected → PayHere LKR checkout opens cleanly, test card succeeds, and IPN settles the trip to `paid` automatically (still displayed cleanly as **Card** in the app UI).

@@ -18,7 +18,9 @@ export function emvCrc16(payload: string): string {
 }
 
 export function lankaQrEnabled(): boolean {
-  return Boolean(process.env.LANKAQR_MERCHANT_ID?.trim());
+  return ['MERCHANT_ID','BANK_BIN','MERCHANT_NAME','MERCHANT_CITY','WEBHOOK_SECRET']
+    .every(key=>Boolean(process.env['LANKAQR_'+key]?.trim())) &&
+    (process.env.APP_ENV==='local'||process.env.LANKAQR_ADAPTER_VERIFIED==='true');
 }
 
 export function buildLankaQrPayload(input: {

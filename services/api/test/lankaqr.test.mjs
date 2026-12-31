@@ -123,8 +123,13 @@ test('LankaQR EMVCo dynamic QR generation, CRC validation, webhook HMAC settleme
   assert.ok(qr.body.qrImageBase64.length > 500);    // Valid PNG base64
 
   // Webhook HMAC settlement
-  const hookBody = JSON.stringify({ status: 'PAID', tripId: trip.body.id, reference: qr.body.reference, transactionId: 'LKR-TXN-998877' });
+  const hookBody = JSON.stringify({ status: 'PAID', amountMinor:qr.body.amountMinor,currency:'LKR', tripId: trip.body.id, reference: qr.body.reference, transactionId: 'LKR-TXN-998877' });
   const sig = createHmac('sha256', webhookSecret).update(hookBody).digest('hex');
+  const wrong=JSON.stringify({...JSON.parse(hookBody),amountMinor:qr.body.amountMinor+1});
+  const mismatch=await fetch(`http://127.0.0.1:${apiPort}/v1/webhooks/lankaqr`,{
+    method:'POST',headers:{'Content-Type':'application/json','x-lankaqr-signature':createHmac('sha256',webhookSecret).update(wrong).digest('hex')},body:wrong});
+  assert.equal(mismatch.status,409);
+  assert.equal((await call('GET','/v1/trips/'+trip.body.id,riderId)).body.paymentStatus,'pending');
   const hookRes = await fetch(`http://127.0.0.1:${apiPort}/v1/webhooks/lankaqr`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-lankaqr-signature': sig },
@@ -157,6 +162,13 @@ test('LankaQR EMVCo dynamic QR generation, CRC validation, webhook HMAC settleme
   assert.equal(toQr.status, 200);
   assert.equal(toQr.body.paymentMethod, 'lankaqr');
 
+  const second=await call('POST','/v1/payments/trips/'+cashTrip.body.id+'/lankaqr',riderId,{});
+  assert.equal(second.status,200);
+  const duplicate=JSON.stringify({...JSON.parse(hookBody),tripId:cashTrip.body.id,reference:second.body.reference,amountMinor:second.body.amountMinor});
+  const repeated=await fetch('http://127.0.0.1:'+apiPort+'/v1/webhooks/lankaqr',{
+    method:'POST',headers:{'Content-Type':'application/json','x-lankaqr-signature':createHmac('sha256',webhookSecret).update(duplicate).digest('hex')},body:duplicate});
+  assert.equal(repeated.status,409);
+  assert.equal((await call('GET','/v1/trips/'+cashTrip.body.id,riderId)).body.paymentStatus,'pending');
   const backCash = await call('POST', `/v1/trips/${cashTrip.body.id}/payment-method`, riderId, { paymentMethod: 'cash' });
   assert.equal(backCash.status, 200);
   assert.equal(backCash.body.paymentMethod, 'cash');

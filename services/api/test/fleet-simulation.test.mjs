@@ -155,7 +155,7 @@ before(async () => {
       SUPABASE_URL: `http://127.0.0.1:${authPort}`,
       SUPABASE_JWKS_URL: `http://127.0.0.1:${authPort}/jwks`,
       PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
-      FREE_MAPS_FALLBACK: '1',
+      NODE_ENV: 'test',
       GOOGLE_ROUTES_KEY: '',
       GOOGLE_GEOCODING_KEY: '',
       OSRM_BASE_URL: `http://127.0.0.1:${extPort}`,

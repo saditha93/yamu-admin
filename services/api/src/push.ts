@@ -17,7 +17,7 @@ export class PushController {
     const input=register.safeParse(body);
     if (!input.success) throw new BadRequestException('Invalid device registration.');
     if (actor.role!==input.data.role) throw new ForbiddenException();
-    await this.db.pool.query('SELECT yamu.bind_push_locale($1,$2,$3,$4)',[actor.id,input.data.token,input.data.previous??null,input.data.language]);
+    await this.db.pool.query('SELECT yamu.bind_app_push($1,$2,$3,$4,$5)',[actor.id,actor.role,input.data.token,input.data.previous??null,input.data.language]);
     return {enabled:true};
   }
 
@@ -28,7 +28,7 @@ export class PushController {
     const input=z.strictObject({token}).safeParse(body);
     if (!input.success) throw new BadRequestException('Invalid device registration.');
     if (actor.role==='dispatcher') throw new ForbiddenException();
-    await this.db.pool.query('SELECT yamu.bind_push($1,$2,null,true)',[actor.id,input.data.token]);
+    await this.db.pool.query('SELECT yamu.remove_app_push($1,$2,$3)',[actor.id,actor.role,input.data.token]);
     return {enabled:false};
   }
 }

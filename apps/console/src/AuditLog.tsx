@@ -1,3 +1,4 @@
+import {download} from './reportCsv';
 import { useEffect, useState } from 'react';
 
 type AuditEvent = {
@@ -28,6 +29,7 @@ const badgeStyle: Record<AuditEvent['category'], { bg: string; color: string; bo
 export function AuditLog({ request }: { request: Request }) {
   const [events, setEvents] = useState<AuditEvent[]>();
   const [category, setCategory] = useState<'all' | AuditEvent['category']>('all');
+  const [page,setPage]=useState(1);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,7 +38,13 @@ export function AuditLog({ request }: { request: Request }) {
     setBusy(true);
     setError('');
     try {
-      setEvents(await request<AuditEvent[]>('admin/audit'));
+      const data=await request<AuditEvent[]>('admin/audit');
+      setEvents(data.map(item=>({...item,
+        summary:item.action==='access changed' && ['true','false'].includes(item.summary)
+          ? item.summary==='true'?'Access restored':'Access suspended':item.summary,
+        targetName:item.category==='policy'||['invitation created','invitation revoked'].includes(item.action)?'':item.targetName
+      })));
+      setPage(1);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load audit log.');
     } finally {
@@ -68,18 +76,30 @@ export function AuditLog({ request }: { request: Request }) {
         e.action.toLowerCase().includes(needle)),
   );
 
+  const pages=Math.max(1,Math.ceil(filtered.length/10));
+  function exportEvents(){
+    download('audit',[
+      ['Time (UTC)','Category','Action','Staff member','Target','Details'],
+      ...filtered.map(e=>[new Date(e.recordedAt).toISOString(),e.category,e.action.replaceAll('_',' '),e.actorName,e.targetName,e.summary??''])
+    ]);
+  }
+
   return (
     <section className="surface matching" aria-label="Unified audit log" style={{ display: 'grid', gap: 16 }}>
-      <div className="panel-head" style={{ alignItems: 'center' }}>
+      <div className="panel-head" style={{ flexWrap:"wrap", alignItems: 'center' }}>
         <div>
           <h2 style={{ margin: '0 0 4px', color: '#0F3D3E' }}>Privileged Action Audit Log</h2>
           <small className="queue-subtotal">
-            Immutable trail of staff access, driver KYC approvals, finance settlements, payouts, and policy updates
+            Latest 100 staff, verification, finance and policy events
           </small>
         </div>
+        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button type="button" className="primary" disabled={busy||!!error||!filtered.length} onClick={exportEvents}>
+          Export CSV ({filtered.length})
+        </button>
         <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>
           {busy ? 'Refreshing…' : 'Refresh'}
-        </button>
+        </button></div>
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center' }}>
@@ -91,7 +111,7 @@ export function AuditLog({ request }: { request: Request }) {
                 key={cat}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setCategory(cat)}
+                onClick={() => {setPage(1);setCategory(cat);}}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -120,11 +140,11 @@ export function AuditLog({ request }: { request: Request }) {
             type="search"
             value={query}
             placeholder="Filter by actor, action, target, or detail…"
-            onChange={e => setQuery(e.target.value)}
+            onChange={e => {setPage(1);setQuery(e.target.value);}}
             style={{ width: '100%', padding: '8px 30px 8px 34px', borderRadius: 10, border: '1.5px solid #E5DFD3', background: '#FBF8F3', fontSize: 13.5 }}
           />
           {!!query && (
-            <button type="button" aria-label="Clear filter" onClick={() => setQuery('')} style={{ position: 'absolute', right: 8, border: 'none', background: 'transparent', color: '#526666', cursor: 'pointer', fontSize: 16 }}>
+            <button type="button" aria-label="Clear filter" onClick={() => {setPage(1);setQuery('');}} style={{ position: 'absolute', right: 8, border: 'none', background: 'transparent', color: '#526666', cursor: 'pointer', fontSize: 16 }}>
               ×
             </button>
           )}
@@ -143,7 +163,7 @@ export function AuditLog({ request }: { request: Request }) {
         <p className="empty">No matching audit events.</p>
       ) : (
         <ul className="audit-list" style={{ display: 'grid', gap: 10, padding: 0, margin: 0, listStyle: 'none' }}>
-          {filtered.map(item => {
+          {filtered.slice((page-1)*10,page*10).map(item => {
             const st = badgeStyle[item.category];
             return (
               <li
@@ -176,7 +196,7 @@ export function AuditLog({ request }: { request: Request }) {
                 <div style={{ textAlign: 'right', display: 'grid', gap: 2, fontSize: 12, color: '#526666' }}>
                   <span>
                     By <strong style={{ color: '#0F3D3E' }}>{item.actorName}</strong>
-                    {item.targetName ? ` → ${item.targetName}` : ''}
+                    {item.targetName && !['invitation created','invitation revoked'].includes(item.action) ? ` → ${item.targetName}` : ''}
                   </span>
                   <time dateTime={item.recordedAt}>{when.format(new Date(item.recordedAt))}</time>
                 </div>
@@ -185,6 +205,11 @@ export function AuditLog({ request }: { request: Request }) {
           })}
         </ul>
       )}
+      {pages>1&&<nav aria-label="Audit pages" style={{display:'flex',gap:12,alignItems:'center',justifyContent:'center',flexWrap:'wrap'}}>
+        <button type="button" className="secondary" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
+        <span aria-live="polite">{page} / {pages}</span>
+        <button type="button" className="secondary" disabled={page===pages} onClick={()=>setPage(page+1)}>Next</button>
+      </nav>}
     </section>
   );
 }

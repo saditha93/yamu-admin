@@ -12,9 +12,9 @@ export type StaffScope='admin'|'dispatch'|'finance'|'support'|'verification';
 export type Actor = { id: string; role: Role; roles?: Role[]; scope?:StaffScope };
 const scopedRoutes:Record<Exclude<StaffScope,'admin'>,RegExp> = {
  dispatch:/^\/v1\/admin\/(?:trips(?:\/[^/]+\/(?:offers|sharing))?|drivers|broadcast|matching|schedules|pickup-policy|concurrent-rides)$/,
- finance:/^\/v1\/admin\/(?:finance(?:\/offset)?|payouts|payments\/trips\/[^/]+\/refund|audit)$/,
+ finance:/^\/v1\/admin\/(?:finance(?:\/(?:offset|reports|statement))?|payouts|payments\/trips\/[^/]+\/refund|audit)$/,
  support:/^\/v1\/admin\/(?:feedback|support|safety|privacy|riders)$/,
- verification:/^\/v1\/admin\/verifications(?:\/[^/]+\/(?:licence|registration|insurance))?$/,
+ verification:/^\/v1\/admin\/(?:verifications(?:\/[^/]+\/(?:licence|registration|insurance))?|drivers\/[a-f0-9-]{36}\/photos)$/i,
 };
 export type ActorRequest = { actor: Actor; headers: { authorization?: string; 'x-yamu-role'?: string } };
 
@@ -66,13 +66,17 @@ export class AccountGuard implements CanActivate {
     if (!row) throw new ForbiddenException('This account is not enabled for rides.');
     const roles: Role[] = Array.isArray(row.roles) && row.roles.length ? row.roles : [row.role];
     const requested = request.headers['x-yamu-role']?.toLowerCase() as Role | undefined;
+    // Registration reads /me to discover an existing companion account.
+    const path=context.switchToHttp().getRequest<{path:string}>().path;
+    if (requested !== undefined && !roles.includes(requested) && path !== '/v1/me') {
+      throw new ForbiddenException('App access required.');
+    }
     const activeRole: Role = requested && roles.includes(requested) ? requested : row.role;
-    const actor: Actor = { id: row.id, role: activeRole, roles, ...(row.scope ? { scope: row.scope } : {}) };
+    const actor: Actor = { id: row.id, role: activeRole, roles, ...(activeRole==='dispatcher' && row.scope ? { scope: row.scope } : {}) };
     if (actor.role === 'dispatcher' && assurance !== 'aal2') {
       throw new ForbiddenException('Verify a second factor for dispatch access.');
     }
     if(actor.role==='dispatcher'){
-      const path=context.switchToHttp().getRequest<{path:string}>().path;
       if(!actor.scope || (actor.scope!=='admin' && path!=='/v1/me' && !scopedRoutes[actor.scope]?.test(path))){
         throw new ForbiddenException('Staff permission required.');
       }

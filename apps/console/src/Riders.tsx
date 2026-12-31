@@ -88,7 +88,7 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
   function exportCsv() {
     if (!rows) return;
     const csvRows = [
-      ['Rider Name', 'Status', 'Completed Rides', 'Cancelled Rides', 'Total Spend LKR', 'Wallet Balance LKR', 'Last Active'],
+      ['Rider Name', 'Status', 'Completed Rides', 'Cancelled Rides', 'Completed fares LKR', 'Wallet Balance LKR', 'Last Active'],
       ...rows.map(r => [
         r.displayName,
         r.enabled ? 'Active' : 'Suspended',
@@ -147,7 +147,7 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
           <div style={{ fontSize: 22, fontWeight: 800, color: '#065F46' }}>{rows ? `${activeCount} / ${suspendedCount}` : '—'}</div>
         </div>
         <div style={{ background: '#FBF8F3', border: '1px solid #E5DFD3', borderRadius: 12, padding: '12px 14px' }}>
-          <div style={{ fontSize: 12, color: '#526666' }}>Total Ride Spend</div>
+          <div style={{ fontSize: 12, color: '#526666' }}>Completed fares</div>
           <div style={{ fontSize: 20, fontWeight: 800, color: '#0F3D3E' }}>{rows ? currency.format(totalSpend / 100) : '—'}</div>
         </div>
         <div style={{ background: '#FEF3C7', border: '1px solid #F59E0B', borderRadius: 12, padding: '12px 14px' }}>
@@ -225,7 +225,7 @@ export function Riders({ request, canManage }: { request: Request; canManage: bo
                       </span>
                     </div>
                     <small style={{ color: '#526666' }}>
-                      {rider.completedRides} completed · {rider.cancelledRides} cancelled · Spend {currency.format(Number(rider.spendMinor) / 100)}
+                      {rider.completedRides} completed · {rider.cancelledRides} cancelled · Fares {currency.format(Number(rider.spendMinor) / 100)}
                       {rider.lastRideAt ? ` · Last active ${when.format(new Date(rider.lastRideAt))}` : ' · No rides yet'}
                     </small>
                   </div>

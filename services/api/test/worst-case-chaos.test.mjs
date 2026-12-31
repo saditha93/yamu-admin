@@ -156,7 +156,7 @@ test('WC-05..WC-10: Payment fraud, forged LankaQR webhook, replay & cross-accoun
   assert.equal(qr.status, 200);
 
   // WC-08: Forged webhook signature -> rejected (400/401/403) and trip stays unpaid
-  const hookBody = JSON.stringify({ status: 'PAID', tripId, reference: qr.body.reference, transactionId: 'FORGED-1' });
+  const hookBody = JSON.stringify({ status: 'PAID', amountMinor:qr.body.amountMinor,currency:'LKR', tripId, reference: qr.body.reference, transactionId: 'FORGED-1' });
   const forgedRes = await fetch(`http://127.0.0.1:${apiPort}/v1/webhooks/lankaqr`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-lankaqr-signature': 'deadbeef00000000' },

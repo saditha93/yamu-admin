@@ -1,3 +1,6 @@
+import {monitor,OperationsController} from './operations.js';
+import {VoiceController} from './ride-calls.js';
+import {ReleasePolicyController} from './release-policy.js';
 import { StaffController } from './staff.js';
 import { EnterpriseController } from './enterprise.js';
 import { LankaQrWebhookController, PayHereCallbackController, PaymentsController, PayPalCallbackController, StripeWebhookController } from './payments.js';
@@ -7,6 +10,7 @@ import { ChatController } from './chat.js';
 import {PromotionsController} from './promotions.js';
 import {ConcurrentPolicyController} from './concurrent-policy.js';
 import {PickupPolicyController} from './pickup-policy.js';
+import {ReportsController} from './reports.js';
 import {FinanceController} from './finance.js';
 import {CategoriesController,categoryCode} from './categories.js';
 import {SafetyController} from './safety.js';
@@ -103,7 +107,7 @@ class BookingController {
   @Header('Cache-Control', 'no-store')
   mapQuote(@Req() { actor }: ActorRequest, @Body() body: unknown) {
     const point = z.strictObject({ latitude:z.number().min(-90).max(90), longitude:z.number().min(-180).max(180) });
-    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), compare:z.literal(true).optional(), categoryCode:categoryCode.optional(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional(), pickupLabel:z.string().trim().min(1).max(200).optional(), dropoffLabel:z.string().trim().min(1).max(200).optional() }),body));
+    return this.booking.mapQuote(actor, validate(z.strictObject({ routeId:z.uuid(), packageId:z.uuid().optional(), compare:z.literal(true).optional(), categoryCode:categoryCode.optional(), pickup:point, dropoff:point, stops:z.array(point).max(3).optional(), pickupLabel:z.string().trim().min(1).max(200).optional(), dropoffLabel:z.string().trim().min(1).max(200).optional() }),body));
   }
 
   @Get('admin/google-maps-usage')
@@ -240,12 +244,16 @@ class BookingController {
       nearbyRadiusKm: z.int().min(1).max(50).optional(),
       freeMapsFallbackEnabled: z.boolean().optional(),
       paypalLkrPerUsdOverride: z.number().min(0).max(1000).optional(),
+      rideCallsEnabled:z.boolean().optional(),
       supportPhone: z.string().trim().max(40).optional(),
       supportEmail: z.string().trim().max(100).optional(),
       emergencyPoliceNumber: z.string().trim().min(2).max(20).optional(),
       emergencyAmbulanceNumber: z.string().trim().min(2).max(20).optional(),
       offerExpirySeconds: z.int().min(15).max(180).optional(),
       searchTimeoutMinutes: z.int().min(1).max(30).optional(),
+      offerBreakEnabled: z.boolean().optional(),
+      offerBreakThreshold: z.int().min(2).max(20).optional(),
+      offerBreakMinutes: z.int().min(1).max(60).optional(),
       driverCommissionLimitLkr: z.int().min(0).max(500000).optional(),
       announcementBanner: z.string().trim().max(240).optional(),
     }), body));
@@ -480,6 +488,14 @@ class BookingController {
     return this.booking.maskedCall(actor, validate(z.uuid(), id));
   }
 
+  @Post('trips/:id/release')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  release(@Req() {actor}:ActorRequest,@Param('id') id:string,@Body() body:unknown) {
+    const input=validate(z.strictObject({version:z.int().positive(),reason:z.enum(['vehicle','pickup','personal'])}),body);
+    return this.booking.release(actor,validate(z.uuid(),id),input);
+  }
+
   @Post('trips/:id/:action')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -495,7 +511,7 @@ class BookingController {
   }
 }
 
-@Module({ controllers: [StaffController, EnterpriseController, SmsAuthController, PaymentsController, PayHereCallbackController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
+@Module({ controllers: [OperationsController,VoiceController,ReportsController, ReleasePolicyController, StaffController, EnterpriseController, SmsAuthController, PaymentsController, PayHereCallbackController, PayPalCallbackController, StripeWebhookController, LankaQrWebhookController, PrivacyController, MobileRegistrationController, MobileProfileController, ChatController, HealthController, PromotionsController, ConcurrentPolicyController, PickupPolicyController, FinanceController, CategoriesController, SafetyController, SharingController, SharedTripController, BookingController, VerificationController, FeedbackController, PlacesController, ScheduleController, PushController], providers: [Database, AccountGuard, Booking] })
 class AppModule {}
 
 async function bootstrap() {
@@ -506,6 +522,13 @@ async function bootstrap() {
     throw new Error('APP_ENV must match the Vercel deployment environment.');
   }
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn'], abortOnError: false, rawBody: true });
+  app.use('/v1', (_req:unknown,res:import('node:http').ServerResponse,next:()=>void)=>{
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    next();
+  });
+  app.use(monitor(app.get(Database)));
   app.useBodyParser('json', {limit:'3mb'});
   app.useBodyParser('urlencoded', { extended: false, limit: '256kb' });
   app.getHttpAdapter().getInstance().disable('x-powered-by');

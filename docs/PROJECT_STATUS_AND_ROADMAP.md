@@ -1,5 +1,7 @@
 # Yamu Taxi — Master Project Status, Decisions & Roadmap
 
+> **27 December 2026 review.** See the [updated handoff](./HANDOFF.md) before activation. Phase 6 corrected SMS lockout and requires session configuration locally. Confirm actual delivery and session creation before activation. Local provider tests use simulated responses. Earlier completion estimates do not establish device or provider sign-off.
+
 **Last Updated:** 2026-12-26 (Sri Lanka Time)  
 **Brand:** Ceylon Heritage (`#0F3D3E` Teal · `#E8A838` Amber · `#FBF8F3` Ivory)  
 **Staging Environment:**
@@ -84,7 +86,7 @@
 | **ADR-04** | **EMVCo Sri Lanka LankaQR Built-In (`049_lankaqr_payments.sql`)** | Generates spec-compliant dynamic LKR EMVCo QR payloads (`5303144`, `5802LK`, CRC-16/CCITT) + PNG + HMAC-SHA256 webhook settlement (`POST /v1/webhooks/lankaqr`). |
 | **ADR-05** | **PickMe Driver Unpaid Commission Lock** | Drivers whose unpaid commission ≥ `driverCommissionLimitLkr` (Admin-configurable, default LKR 1,500) have incoming rides hidden until settled via registered card or Admin settlement. |
 | **ADR-06** | **Dual-Role Same-Email Accounts (`052_multi_role_accounts.sql`)** | `yamu.accounts.roles text[]` + `x-yamu-role` header allows one verified email/phone to hold both `'rider'` and `'driver'` roles simultaneously while strictly isolating `'dispatcher'` staff access (`aal2` + DB role + staff scope). |
-| **ADR-07** | **Text.lk `+94` SMS OTP Alongside Email OTP (`051_p0_sms_payhere.sql`)** | Local Sri Lanka SMS delivery via Text.lk v3 API (`+94 7X XXX XXXX`), 5-attempt lockout, 5-min expiry, replay guard. Safely stays dormant (`enabled: false`) until `TEXTLK_API_TOKEN` + `TEXTLK_SENDER_ID` + `SUPABASE_SERVICE_ROLE_KEY` are added in Vercel. |
+| **ADR-07** | **Text.lk `+94` SMS OTP Alongside Email OTP (`051_p0_sms_payhere.sql`)** | Local Sri Lanka SMS delivery via Text.lk v3 API (`+94 7X XXX XXXX`), 5-attempt lockout, 5-min expiry, replay guard. Local availability checks the token, sender, Supabase URL, service key and PIN secret. |
 | **ADR-08** | **Zero Hardcoding Policy** | All operational values (quests, limits, tips, contacts, surge, FX override, banners, packages) live in `yamu.platform_settings` / DB tables and are editable in Admin Console. |
 | **ADR-09** | **Mobile Stability Guardrails** | (1) On Android Fabric, render base64 `<Image>` directly without `position: 'relative', overflow: 'hidden'` wrappers. (2) On Expo SDK 54+, use `sound: true` for system sounds and `'yamu_offer.wav'` on Driver offer channel. (3) Guard `RNCWebViewModule` lazily via `TurboModuleRegistry.get`. |
 
@@ -96,7 +98,7 @@
 
 ### 🔴 P0 — External Keys & Activation (Code Already Deployed & Tested)
 - [ ] **Activate Text.lk `+94` SMS OTP** — Add `TEXTLK_API_TOKEN`, `TEXTLK_SENDER_ID`, `SUPABASE_SERVICE_ROLE_KEY` in Vercel (`api-staging` & `api-prod`) and test live `+94` OTP login on phone.
-- [ ] **Activate PayHere Local LKR Card Gateway** — Add `PAYHERE_MERCHANT_ID`, `PAYHERE_MERCHANT_SECRET`, `PAYHERE_SANDBOX` (`true` for staging, `false` for prod) in Vercel, whitelist domain in PayHere Merchant Portal, and test LKR card checkout + IPN callback (`/v1/payments/payhere/notify`).
+- [ ] **Activate PayHere Local LKR Card Gateway** — Add `PAYHERE_MERCHANT_ID`, `PAYHERE_MERCHANT_SECRET`, `PAYHERE_SANDBOX` (`true` for staging, `false` for prod) in Vercel, whitelist domain in PayHere Merchant Portal, and test LKR card checkout + IPN callback (`/v1/webhooks/payhere`).
 - [ ] **Activate Live LankaQR Bank Keys** — Add `LANKAQR_MERCHANT_ID`, `LANKAQR_BANK_BIN`, `LANKAQR_MERCHANT_NAME`, `LANKAQR_MERCHANT_CITY`, `LANKAQR_WEBHOOK_SECRET` in Vercel and verify with a live Sri Lankan bank app scan.
 
 ### 🔴 P0 — Google Play Store Public Production & Production Cutover

@@ -1,4 +1,4 @@
-import { reconcileCommission } from './commission-payments.js';
+import { reconcileCommission, reserveBankConfirmation } from './commission-payments.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get,
@@ -11,7 +11,7 @@ import { buildLankaQrPayload, lankaQrEnabled, renderLankaQrPngBase64 } from './l
 import {
   buildPayHereFormFields,
   payHereCheckoutEndpoint,
-  payHereEnabled,
+  payHereEnabled, payHereRefundEnabled, payHereRefundToken, requestPayHereRefund,
   renderPayHereAutoSubmitHtml,
   verifyPayHereIpnSignature,
 } from './payhere.js';
@@ -181,6 +181,23 @@ export function verifyStripeSignature(rawBody: Buffer | undefined, signatureHead
 @UseGuards(AccountGuard)
 export class PaymentsController {
   constructor(private readonly db: Database) {}
+  // A provider call may finish after the rider edits the trip. Lock and
+  // recheck the total before making the generated checkout available.
+  private async saveCheckout(id:string,method:'card'|'lankaqr',amount:number,sql:string,params:unknown[]){
+    await this.db.transaction(async client=>{
+      const current=await client.query(`SELECT t.payment_method,t.status,
+          coalesce(r.fare_minor,q.fare_minor)+t.waiting_minor-q.discount_minor+coalesce(t.tip_minor,0) AS amount
+        FROM yamu.trips t JOIN yamu.quotes q ON q.id=t.quote_id
+        LEFT JOIN yamu.route_revisions r ON r.id=t.route_revision_id
+        WHERE t.id=$1 FOR UPDATE OF t`,[id]);
+      const trip=current.rows[0];
+      if(!trip||trip.status==='cancelled'||trip.payment_method!==method||Number(trip.amount)!==amount)
+        throw new ConflictException('Ride total changed. Refresh before paying.');
+      const result=await client.query(sql,params);
+      if(!result.rowCount)throw new ConflictException('This payment is closed.');
+    });
+  }
+
 
   @Get('cards')
   @Header('Cache-Control', 'private, no-store')
@@ -302,7 +319,7 @@ export class PaymentsController {
   @Header('Cache-Control', 'no-store')
   async createLankaQr(@Req() { actor }: ActorRequest, @Param('id') rawId: string) {
     if (!lankaQrEnabled()) {
-      throw new ConflictException('LankaQR is not configured yet. Add LANKAQR_MERCHANT_ID to enable.');
+      throw new ConflictException('LankaQR is currently unavailable. Choose another payment method.');
     }
     const id = z.uuid().safeParse(rawId);
     if (!id.success) throw new BadRequestException('Invalid ride id.');
@@ -326,12 +343,12 @@ export class PaymentsController {
     const amountMinor = trip.fare_minor + trip.tip_minor;
     if (amountMinor < 100) throw new ConflictException('Invalid ride fare for LankaQR.');
 
-    const reference = 'YAMU-' + trip.id.replace(/-/g, '').slice(0, 8).toUpperCase();
+    const reference = 'YAMU-' + trip.id.replace(/-/g, '').slice(0, 15).toUpperCase();
     const merchantName = (process.env.LANKAQR_MERCHANT_NAME ?? 'Yamu Taxi').trim();
     const qrPayload = buildLankaQrPayload({ amountMinor, reference });
     const qrImageBase64 = await renderLankaQrPngBase64(qrPayload);
 
-    const saved = (await this.db.pool.query<{ status: string }>(
+    await this.saveCheckout(trip.id,'lankaqr',amountMinor,
       `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, status, qr_payload, updated_at)
        VALUES ($1, $2, 'lankaqr', $3, $4, 'LKR', 'pending', $5, clock_timestamp())
        ON CONFLICT (trip_id) DO UPDATE SET
@@ -343,9 +360,7 @@ export class PaymentsController {
        WHERE yamu.trip_payments.status IN ('failed','pending')
        RETURNING status`,
       [trip.id, trip.rider_id, reference, amountMinor, qrPayload],
-    )).rows[0];
-
-    if(!saved)throw new ConflictException('This payment is closed.');
+    );
     return {
       provider: 'lankaqr',
       tripId: trip.id,
@@ -355,7 +370,7 @@ export class PaymentsController {
       merchantName,
       qrPayload,
       qrImageBase64,
-      status: saved.status,
+      status: 'pending',
     };
   }
 
@@ -428,7 +443,8 @@ export class PaymentsController {
     if (trip.payment_method !== 'card') throw new ConflictException('This ride is set to cash payment.');
     if (trip.status === 'cancelled') throw new ConflictException('Cancelled rides cannot be paid.');
 
-    const amountMinor = Math.max(100, (trip.fare_minor - trip.discount_minor) + trip.waiting_minor + (trip.tip_minor ?? 0));
+    const amountMinor=trip.fare_minor-trip.discount_minor+trip.waiting_minor+(trip.tip_minor??0);
+    if(amountMinor<100)throw new ConflictException('Ride total is below the minimum card payment.');
 
     const existing = (await this.db.pool.query<{
       provider: string; session_id: string; checkout_url: string; status: string; amount_minor: number; currency: string;
@@ -478,7 +494,7 @@ export class PaymentsController {
         notifyUrl: `${apiPublic}/v1/webhooks/payhere`,
       });
       const checkoutUrl = `${apiPublic}/v1/payments/payhere/redirect/${encodeURIComponent(orderId)}`;
-      await this.db.pool.query(
+      await this.saveCheckout(trip.id,'card',amountMinor,
         `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, payhere_payload)
          VALUES ($1, $2, 'payhere', $3, $4, 'LKR', 'LKR', $5, 'pending', $6, $7::jsonb)
          ON CONFLICT (trip_id) DO UPDATE
@@ -537,7 +553,7 @@ export class PaymentsController {
       const approveUrl = order.links?.find(l => l.rel === 'approve' || l.rel === 'payer-action')?.href;
       if (!approveUrl) throw new ConflictException('PayPal did not return a checkout link.');
 
-      await this.db.pool.query(
+      await this.saveCheckout(trip.id,'card',amountMinor,
         `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, updated_at)
          VALUES ($1, $2, 'paypal', $3, $4, 'LKR', 'USD', $5, 'pending', $6, clock_timestamp())
          ON CONFLICT (trip_id) DO UPDATE
@@ -576,7 +592,7 @@ export class PaymentsController {
       `yamu-checkout-${trip.id}-${amountMinor}-${trip.version}`,
     );
 
-    await this.db.pool.query(
+    await this.saveCheckout(trip.id,'card',amountMinor,
       `INSERT INTO yamu.trip_payments (trip_id, rider_id, provider, session_id, payment_intent_id, amount_minor, currency, settled_currency, settled_amount, status, checkout_url, updated_at)
        VALUES ($1, $2, 'stripe', $3, $4, $5, 'LKR', 'LKR', $6, 'pending', $7, clock_timestamp())
        ON CONFLICT (trip_id) DO UPDATE
@@ -605,12 +621,13 @@ export class PaymentsController {
     if (!id.success) throw new BadRequestException('Invalid ride id.');
 
     const payment = (await this.db.pool.query<{
-      trip_id: string; rider_id: string; provider: string; payment_intent_id: string | null; status: string; amount_minor: number; refund_id: string | null;
+      trip_id: string; rider_id: string; provider: string; payment_intent_id: string | null; status: string; amount_minor: number; refund_id: string | null; reversal_reason:string|null;
     }>(
-      'SELECT trip_id, rider_id, provider, payment_intent_id, status, amount_minor, refund_id FROM yamu.trip_payments WHERE trip_id = $1',
+      'SELECT trip_id, rider_id, provider, payment_intent_id, status, amount_minor, refund_id,reversal_reason FROM yamu.trip_payments WHERE trip_id = $1',
       [id.data],
     )).rows[0];
     if (!payment) throw new NotFoundException('No online payment found for this ride.');
+    if(payment.reversal_reason==='chargeback')throw new ConflictException('Payment already reversed by the bank.');
     if (payment.status === 'refunded') return { status: 'refunded', refundId: payment.refund_id };
     if (payment.status !== 'paid' || !payment.payment_intent_id) {
       throw new ConflictException('Only settled online payments can be refunded.');
@@ -618,7 +635,23 @@ export class PaymentsController {
 
     let refundId: string;
     let actionName: string;
-    if (payment.provider === 'paypal') {
+    if(payment.provider==='payhere' && payHereRefundEnabled()){
+      const token=await payHereRefundToken().catch(()=>{throw new ServiceUnavailableException('Refund authorization unavailable.');});
+      const claim=await this.db.pool.query(
+        `UPDATE yamu.trip_payments SET refund_started_at=clock_timestamp()
+         WHERE trip_id=$1 AND provider='payhere' AND status='paid' AND payment_intent_id=$2
+         AND refund_started_at IS NULL RETURNING trip_id`,[payment.trip_id,payment.payment_intent_id]);
+      if(!claim.rowCount)throw new ConflictException('Refund already requested. Check the provider before retrying.');
+      const reference=await requestPayHereRefund(token,payment.payment_intent_id).catch(()=>{
+        throw new ServiceUnavailableException('Refund outcome unknown. Reconcile with provider before retrying.');
+      });
+      if(!reference){
+        await this.db.pool.query("UPDATE yamu.trip_payments SET refund_started_at=NULL WHERE trip_id=$1 AND status='paid'",[payment.trip_id]);
+        throw new ConflictException('Refund declined by payment provider.');
+      }
+      refundId=reference;
+      actionName='payhere_refund';
+    } else if (payment.provider === 'paypal') {
       const refunded = await paypalPost<{ id: string; status: string }>(
         `/v2/payments/captures/${encodeURIComponent(payment.payment_intent_id)}/refund`,
         {},
@@ -844,30 +877,36 @@ export class LankaQrWebhookController {
     const raw = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
     const expected = createHmac('sha256', secret).update(raw).digest('hex');
     const provided = (signature ?? '').trim().toLowerCase();
-    if (!provided || provided.length !== expected.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(provided))) {
+    if (!/^[a-f0-9]{64}$/.test(provided) || provided.length !== expected.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(provided))) {
       throw new BadRequestException('Invalid LankaQR webhook signature.');
     }
-    const payload = req.body as { status?: string; reference?: string; tripId?: string; transactionId?: string };
-    if (payload?.status?.toUpperCase() === 'PAID' || payload?.status?.toUpperCase() === 'SUCCESS') {
-      const tripId = z.uuid().safeParse(payload.tripId).success ? payload.tripId : null;
-      const ref = typeof payload.reference === 'string' ? payload.reference.trim() : null;
-      if(ref?.startsWith('COM-')){
-        const result=z.object({currency:z.literal('LKR'),amountMinor:z.int().positive(),transactionId:z.string().trim().min(1).max(128)}).safeParse(payload);
-        if(!result.success)throw new BadRequestException('Missing bank payment details.');
-        const confirmed=result.data;
-        await reconcileCommission(this.db,'lankaqr',ref,confirmed.amountMinor,confirmed.transactionId,'paid');
-        return {received:true};
-      }
-      await this.db.pool.query(
-        `UPDATE yamu.trip_payments
-         SET status = 'paid',
-             payment_intent_id = COALESCE($1, payment_intent_id),
-             paid_at = COALESCE(paid_at, clock_timestamp()),
-             updated_at = clock_timestamp()
-         WHERE provider = 'lankaqr' AND status='pending'
-           AND ($2::uuid IS NULL OR trip_id=$2) AND session_id=$3`,
-        [payload.transactionId ?? null, tripId, ref],
-      );
+    const parsed=z.object({
+      status:z.string(),reference:z.string().trim().min(1).max(20),
+      transactionId:z.string().trim().min(1).max(128),tripId:z.uuid().optional(),
+      amountMinor:z.int().positive().max(2147483647),currency:z.literal('LKR')
+    }).safeParse(req.body);
+    if(!parsed.success)throw new BadRequestException('Missing bank payment details.');
+    const {status,reference,transactionId,tripId,amountMinor}=parsed.data;
+    if(!['PAID','SUCCESS'].includes(status.toUpperCase()))return {received:true};
+    if(!lankaQrEnabled())throw new ServiceUnavailableException('Bank integration is unavailable.');
+    if(reference.startsWith('COM-')){
+      if(tripId)throw new BadRequestException('Unexpected trip for commission.');
+      await reconcileCommission(this.db,'lankaqr',reference,amountMinor,transactionId,'paid');
+    }else{
+      await this.db.transaction(async client=>{
+        const trip=(await client.query(
+          `SELECT tp.trip_id,tp.status,tp.payment_intent_id FROM yamu.trip_payments tp
+           JOIN yamu.trips t ON t.id=tp.trip_id
+           WHERE tp.provider='lankaqr' AND tp.session_id=$1 AND tp.amount_minor=$2
+           AND ($3::uuid IS NULL OR tp.trip_id=$3) AND t.payment_method='lankaqr' AND t.status<>'cancelled'
+           FOR UPDATE OF tp`,[reference,amountMinor,tripId??null])).rows[0];
+        if(trip?.status==='paid' && trip.payment_intent_id===transactionId)return;
+        if(trip?.status!=='pending')throw new ConflictException('No matching pending payment.');
+        await reserveBankConfirmation(client,transactionId,reference,amountMinor);
+        await client.query(
+          `UPDATE yamu.trip_payments SET status='paid',payment_intent_id=$2,paid_at=now(),updated_at=now()
+           WHERE trip_id=$1`,[trip.trip_id,transactionId]);
+      });
     }
     return { received: true };
   }
@@ -974,7 +1013,7 @@ export class PayHereCallbackController {
     } else if (statusCode === '-3') {
       await this.db.pool.query(
         `UPDATE yamu.trip_payments
-         SET status = 'refunded', refunded_at = COALESCE(refunded_at, clock_timestamp()), updated_at = clock_timestamp()
+         SET status = 'refunded', reversal_reason='chargeback', refunded_at = COALESCE(refunded_at, clock_timestamp()), updated_at = clock_timestamp()
          WHERE provider = 'payhere' AND session_id = $1 AND status='paid' AND amount_minor=$2 AND payment_intent_id=$3`,
         [orderId,amountMinor,paymentId],
       );

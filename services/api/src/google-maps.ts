@@ -4,9 +4,11 @@ import type { Pins } from './pricing.js';
 
 const dailyLimit = 250;
 const localLimit=10;
-const freeFallbackEnabled = () => process.env.FREE_MAPS_FALLBACK !== '0';
-const osrmBase = () => (process.env.OSRM_BASE_URL?.trim() || 'https://router.project-osrm.org').replace(/\/$/, '');
-const nominatimBase = () => (process.env.NOMINATIM_BASE_URL?.trim() || 'https://nominatim.openstreetmap.org').replace(/\/$/, '');
+// Synthetic routing servers exist only in the isolated integration suite.
+const fixtureUrl=(url?:string)=>url&&/^http:\/\/127\.0\.0\.1:\d+$/.test(url)?url:undefined;
+const osrmBase=()=>fixtureUrl(process.env.OSRM_BASE_URL);
+const nominatimBase=()=>fixtureUrl(process.env.NOMINATIM_BASE_URL);
+const freeFallbackEnabled=()=>process.env.NODE_ENV==='test' && !!osrmBase();
 const limitFor=(service:'routes'|'geocoding'|'traffic')=>process.env.APP_ENV==='local'?localLimit:service==='traffic'?100:service==='routes'?25:dailyLimit;
 const key = (service:'routes'|'geocoding'='routes') => (process.env.APP_ENV === 'staging' || process.env.APP_ENV === 'local'&&!process.env.VERCEL_ENV) ?
   (service==='routes'?process.env.GOOGLE_ROUTES_KEY:process.env.GOOGLE_GEOCODING_KEY) : undefined;

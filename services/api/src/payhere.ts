@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 export function payHereEnabled(): boolean {
+  const base=process.env.PUBLIC_API_URL?.trim()??'';
+  if(!/^https:\/\/[a-zA-Z0-9.-]+\/?$/.test(base) &&
+    !(process.env.APP_ENV==='local' && /^http:\/\/127\.0\.0\.1:\d+$/.test(base)))return false;
+  if(process.env.APP_ENV!=='production' && process.env.PAYHERE_SANDBOX?.toLowerCase()==='false')return false;
   return Boolean(process.env.PAYHERE_MERCHANT_ID?.trim() && process.env.PAYHERE_MERCHANT_SECRET?.trim());
 }
 
@@ -128,4 +132,40 @@ export function renderPayHereAutoSubmitHtml(actionUrl: string, fields: Record<st
   <script>document.getElementById('ph').submit();</script>
 </body>
 </html>`;
+}
+
+export function payHereRefundEnabled() {
+  return payHereEnabled() && Boolean(process.env.PAYHERE_APP_ID?.trim() && process.env.PAYHERE_APP_SECRET?.trim());
+}
+
+export async function payHereRefundToken() {
+  const credentials=Buffer.from(process.env.PAYHERE_APP_ID!.trim()+':'+process.env.PAYHERE_APP_SECRET!.trim()).toString('base64');
+  const response=await fetch(merchantEndpoint('oauth/token'),{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{Authorization:'Basic '+credentials,'Content-Type':'application/x-www-form-urlencoded'},
+    body:'grant_type=client_credentials'
+  });
+  const result=await response.json() as {access_token?:string};
+  if(!response.ok||typeof result.access_token!=='string'||!result.access_token.trim())throw new Error('Refund authorization failed');
+  return result.access_token;
+}
+
+function merchantEndpoint(path:string){
+  const mock=process.env.PAYHERE_LOCAL_MERCHANT_URL;
+  if(process.env.APP_ENV==='local' && mock && /^http:\/\/127\.0\.0\.1:\d+$/.test(mock))
+    return mock+'/merchant/v1/'+path;
+  return new URL('/merchant/v1/'+path,payHereCheckoutEndpoint()).href;
+}
+
+export async function requestPayHereRefund(token:string,paymentId:string){
+  const response=await fetch(merchantEndpoint('payment/refund'),{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({payment_id:paymentId,description:'Full Yamu trip refund'})
+  });
+  const result=await response.json() as {status?:number;data?:unknown};
+  if(response.ok && result.status===1 && (typeof result.data==='string'||Number.isSafeInteger(result.data)) &&
+     /^\d+$/.test(String(result.data)))return String(result.data);
+  if(response.ok && (result.status===0||result.status===-1))return null;
+  throw new Error('Refund outcome unknown');
 }

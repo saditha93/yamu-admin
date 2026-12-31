@@ -33,7 +33,8 @@ const authServer = createServer((_req, res) =>
   res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] })),
 );
 
-const mockExternal = createServer((req, res) => {
+let duringCheckout;
+const mockExternal = createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/fx/usd') {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ rates: { LKR: 330 } }));
     return;
@@ -43,6 +44,7 @@ const mockExternal = createServer((req, res) => {
     return;
   }
   if (req.method === 'POST' && req.url === '/v2/checkout/orders') {
+    if(duringCheckout)await duringCheckout();
     res.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({
       id: 'ORDER_E2E_001',
       status: 'CREATED',
@@ -142,7 +144,7 @@ before(async () => {
       PAYPAL_API_BASE: `http://127.0.0.1:${extPort}`,
       FX_RATE_URL: `http://127.0.0.1:${extPort}/fx/usd`,
       OSRM_BASE_URL: `http://127.0.0.1:${extPort}`,
-      FREE_MAPS_FALLBACK: '1',
+      NODE_ENV: 'test',
       GOOGLE_ROUTES_KEY: '',
       GOOGLE_GEOCODING_KEY: '',
     },
@@ -179,6 +181,10 @@ test('Full 8-stage production journey: Signup -> Driver KYC -> Nearby ETA -> Loy
   // 2. Driver KYC Registration Flow & Admin MFA Approval
   // Valid 300x300 JPEG base64 for real sharp document verification
   const docJpeg = (await sharp({ create: { width: 300, height: 300, channels: 3, background: { r: 15, g: 61, b: 62 } } }).jpeg().toBuffer()).toString('base64');
+  assert.equal((await call('driver','/v1/drivers/me/photos',{profilePhoto:docJpeg,vehiclePhoto:docJpeg})).status,200);
+  assert.equal((await call('driver','/v1/cards',{
+    brand:'Mastercard',last4:'5555',expMonth:8,expYear:2040,holderName:'Test Driver',purpose:'commission_payout'
+  })).status,200);
   const kycSubmit = await call('driver', '/v1/drivers/me/verification', {
     fullName: 'Kamal Silva',
     plate: 'WP CAB-4821',
@@ -307,16 +313,29 @@ test('Full 8-stage production journey: Signup -> Driver KYC -> Nearby ETA -> Loy
   const rated = await call('rider', '/v1/reviews', { tripId, stars: 5, comment: 'Smooth hill-country ride!' });
   assert.equal(rated.status, 200);
 
+  // Edit the tip while the simulated provider prepares a checkout.
+  let edit;
+  duringCheckout=async()=>{edit=await call('rider',`/v1/trips/${tripId}/tip`,{tipMinor:30000});};
+  const staleCheckout=await call('rider',`/v1/payments/trips/${tripId}/checkout`,{});
+  duringCheckout=undefined;
+  assert.equal(edit.status,200);
+  assert.equal(staleCheckout.status,409);
+  assert.equal((await db.query('SELECT 1 FROM yamu.trip_payments WHERE trip_id=$1',[tripId])).rowCount,0);
+  assert.equal((await call('rider',`/v1/trips/${tripId}/tip`,{tipMinor:20000})).status,200);
   const checkout = await call('rider', `/v1/payments/trips/${tripId}/checkout`, {});
   assert.equal(checkout.status, 200);
   assert.equal(checkout.body.provider, 'paypal');
   assert.equal(checkout.body.settledCurrency, 'USD');
 
+  const updateTip=tipMinor=>call('rider',`/v1/trips/${tripId}/tip`,{tipMinor});
+  assert.equal((await updateTip(30000)).status,409);
+  assert.equal((await updateTip(20000)).status,200);
   const captured = await fetch(`${apiUrl}/v1/payments/paypal/return?token=${checkout.body.sessionId}&tripId=${tripId}`, { redirect: 'manual' });
   assert.equal(captured.status, 302);
   assert.match(captured.headers.get('location') ?? '', /payment=success/);
 
   // 3-Way Reconciliation: Rider, Driver, and Admin see identical fare, discount, tip, and PAID status
+  assert.equal((await updateTip(0)).status,409);
   const [rFinal, dFinal, aFinal] = await Promise.all([
     call('rider', `/v1/trips/${tripId}`),
     call('driver', `/v1/trips/${tripId}`),

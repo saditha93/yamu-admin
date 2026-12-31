@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { Database } from './database.js';
 
 export function textLkEnabled(): boolean {
+  if(process.env.TEXTLK_SENDER_ID?.trim().toLowerCase()==='textlkdemo')return false;
   return Boolean(process.env.TEXTLK_API_TOKEN?.trim() && process.env.TEXTLK_SENDER_ID?.trim()
     && process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
     && process.env.PICKUP_PIN_SECRET?.trim());
@@ -42,7 +43,7 @@ export async function sendTextLkSms(phoneE164: string, message: string): Promise
   const baseUrl = (process.env.TEXTLK_BASE_URL ?? 'https://app.text.lk/api/v3').replace(/\/$/, '');
   const recipient = phoneE164.replace(/^\+/, '');
   const res = await fetch(`${baseUrl}/sms/send`, {
-    method: 'POST',
+    method: 'POST', redirect:'error',signal:AbortSignal.timeout(8000),
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -54,12 +55,12 @@ export async function sendTextLkSms(phoneE164: string, message: string): Promise
       type: 'plain',
       message,
     }),
-  });
+  }).catch(()=>{throw new ServiceUnavailableException('SMS gateway unavailable.');});
   const text = await res.text();
   let json: { status?: string; message?: string; data?: { uid?: string } } = {};
   try { json = text ? JSON.parse(text) : {}; } catch {}
-  if (!res.ok || json.status === 'error') {
-    throw new ServiceUnavailableException(json.message || 'Could not deliver SMS via Text.lk. Try again shortly.');
+  if (!res.ok || json?.status !== 'success' || !json.data?.uid) {
+    throw new ServiceUnavailableException('Could not deliver SMS. Try again shortly.');
   }
   return { providerId: json.data?.uid };
 }

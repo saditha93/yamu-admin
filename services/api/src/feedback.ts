@@ -3,8 +3,28 @@ import { BadRequestException, Body, ConflictException, Controller, ForbiddenExce
 import { z } from 'zod';
 import { AccountGuard, type ActorRequest } from './auth.js';
 import { Database } from './database.js';
+import {
+  CATEGORY_RATING_KEYS,
+  computeDriverPriority,
+  listAdminDriverPriority,
+  REVIEW_CATEGORY_TAGS,
+  type CategoryRatings,
+} from './priority.js';
 
-const review = z.strictObject({ tripId:z.uuid(), stars:z.number().int().min(1).max(5), comment:z.string().trim().max(500) });
+const categoryStar = z.number().int().min(1).max(5);
+const categoryRatingsSchema = z.strictObject({
+  vehicle: categoryStar.optional(),
+  driving: categoryStar.optional(),
+  punctuality: categoryStar.optional(),
+  service: categoryStar.optional(),
+});
+const review = z.strictObject({
+  tripId: z.uuid(),
+  stars: z.number().int().min(1).max(5),
+  comment: z.string().trim().max(500).default(''),
+  categories: z.array(z.enum(REVIEW_CATEGORY_TAGS)).max(6).optional(),
+  categoryRatings: categoryRatingsSchema.optional(),
+});
 const issue = z.strictObject({ tripId:z.uuid(), category:z.enum(['Fare','Lost item','Conduct','Other']),
   details:z.string().trim().min(5).max(1000) });
 const change = z.discriminatedUnion('action', [
@@ -21,6 +41,31 @@ function page(rows:Record<string,unknown>[], key:string) {
   const items = rows.slice(0,10);
   return { items, next: rows.length > 10 ? items[9][key] : null };
 }
+function normalizeCategories(input?: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return [...new Set(input.filter((item): item is string => typeof item === 'string'))].slice(0, 6);
+}
+function normalizeCategoryRatings(input?: unknown): CategoryRatings {
+  const out: CategoryRatings = {};
+  if (!input || typeof input !== 'object') return out;
+  const record = input as Record<string, unknown>;
+  for (const key of CATEGORY_RATING_KEYS) {
+    const val = record[key];
+    if (typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= 5) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+function sameTagSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((val, idx) => val === right[idx]);
+}
+function sameCategoryRatings(a: CategoryRatings, b: CategoryRatings): boolean {
+  return CATEGORY_RATING_KEYS.every(key => a[key] === b[key]);
+}
 
 @Controller('v1')
 @UseGuards(AccountGuard)
@@ -34,12 +79,29 @@ export class FeedbackController {
     const before = parse(z.uuid().optional(),cursor);
     const owner = actor.role==='driver' ? 'driver_id' : 'rider_id';
     const result = await this.db.pool.query(`
-      SELECT t.id,t.status,t.waiting_minor AS "waitingMinor",t.cancellation_minor AS "cancellationMinor",t.updated_at AS "endedAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,(c.fare_minor-c.discount_minor) AS "fareMinor",c.fare_minor AS "originalFareMinor",c.discount_minor AS "discountMinor",
+      SELECT t.id,t.status,
+        ${actor.role==='driver'?`(t.status='completed' AND t.passenger_rating_eligible AND (SELECT ratings FROM yamu.safety_policy)) AS "canRatePassenger",
+        (SELECT stars FROM yamu.passenger_reviews WHERE trip_id=t.id) AS "passengerStars",`:''}
+        t.waiting_minor AS "waitingMinor",t.cancellation_minor AS "cancellationMinor",t.updated_at AS "endedAt",q.category_name AS "categoryName",
+        CASE WHEN t.rider_id=$1 AND q.map_details IS NOT NULL THEN jsonb_build_object(
+          'routeId',q.route_id,'packageId',q.map_details#>>'{ridePackage,id}',
+          'pickup',q.map_details->'pickup','dropoff',coalesce(rev.details,q.map_details)->'dropoff',
+          'stops',coalesce(rev.details,q.map_details)->'stops') END AS "mapDetails",
+        q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,(c.fare_minor-c.discount_minor) AS "fareMinor",c.fare_minor AS "originalFareMinor",c.discount_minor AS "discountMinor",
+        t.payment_method AS "paymentMethod",t.tip_minor AS "tipMinor",
+        CASE WHEN t.payment_method='wallet' AND t.status='completed' THEN 'paid'
+             WHEN t.payment_method IN ('card','lankaqr') THEN payment.status END AS "paymentStatus",
         c.recorded_at AS "cashRecordedAt",CASE WHEN t.rider_id=$1 THEN t.cancellation_reason END AS "cancellationReason",
-        CASE WHEN t.rider_id=$1 AND v.stars IS NOT NULL THEN json_build_object('stars',v.stars,'comment',v.comment) END AS review,
+        CASE WHEN t.rider_id=$1 AND v.stars IS NOT NULL THEN json_build_object(
+          'stars',v.stars,
+          'comment',v.comment,
+          'categories',COALESCE(to_jsonb(v)->'categories','[]'::jsonb),
+          'categoryRatings',COALESCE(to_jsonb(v)->'category_ratings','{}'::jsonb)
+        ) END AS review,
         CASE WHEN s.id IS NOT NULL THEN json_build_object('category',s.category,'status',${caseState},'reply',s.reply) END AS issue
       FROM yamu.trips t JOIN yamu.quotes q ON t.quote_id=q.id LEFT JOIN yamu.route_revisions rev ON rev.id=t.route_revision_id
       LEFT JOIN yamu.cash_receipts c ON c.trip_id=t.id
+      LEFT JOIN yamu.trip_payments payment ON payment.trip_id=t.id
       LEFT JOIN yamu.reviews v ON v.trip_id=t.id AND t.rider_id=$1
       LEFT JOIN yamu.support_cases s ON s.trip_id=t.id AND s.reporter=$1
       WHERE t.${owner}=$1 AND t.status IN ('completed','cancelled')
@@ -115,18 +177,79 @@ export class FeedbackController {
     return { days: rows, monthTotal, monthNet, monthRides, statementCsv: csvLines.join('\n') };
   }
 
+  @Get('drivers/me/priority')
+  @Header('Cache-Control', 'private, no-store')
+  async driverPriority(@Req() { actor }: ActorRequest) {
+    if (actor.role !== 'driver') throw new ForbiddenException();
+    const map = await computeDriverPriority(this.db, [actor.id]);
+    const priority = map.get(actor.id);
+    if (!priority) throw new NotFoundException('Driver profile not found.');
+    const { completedRides: _completedRides, ...payload } = priority;
+    return payload;
+  }
+
+  @Get('admin/driver-priority')
+  @Header('Cache-Control', 'private, no-store')
+  async adminDriverPriority(@Req() { actor }: ActorRequest) {
+    if (actor.role !== 'dispatcher') throw new ForbiddenException();
+    return listAdminDriverPriority(this.db);
+  }
+
   @Post('reviews')
   @HttpCode(200)
   async rate(@Req() {actor}:ActorRequest,@Body() body:unknown) {
     if (actor.role!=='rider') throw new ForbiddenException();
     const a = parse(review,body);
-    await this.db.pool.query(`INSERT INTO yamu.reviews(trip_id,stars,comment)
-      SELECT id,$3,$4 FROM yamu.trips WHERE id=$1 AND rider_id=$2 AND status='completed'
-      ON CONFLICT DO NOTHING`,[a.tripId,actor.id,a.stars,a.comment]);
-    const saved = (await this.db.pool.query(`SELECT stars,comment FROM yamu.reviews v JOIN yamu.trips t ON t.id=v.trip_id
-      WHERE t.id=$1 AND t.rider_id=$2`,[a.tripId,actor.id])).rows[0];
-    if (!saved) throw new NotFoundException('Completed ride not found.');
-    if (saved.stars!==a.stars || saved.comment!==a.comment) throw new ConflictException('Already rated. Reopen ride history.');
+    const categories = normalizeCategories(a.categories);
+    const categoryRatings = normalizeCategoryRatings(a.categoryRatings);
+    try {
+      await this.db.pool.query(
+        `INSERT INTO yamu.reviews(trip_id,stars,comment,categories,category_ratings)
+         SELECT id,$3,$4,$5::text[],$6::jsonb FROM yamu.trips WHERE id=$1 AND rider_id=$2 AND status='completed'
+         ON CONFLICT DO NOTHING`,
+        [a.tripId, actor.id, a.stars, a.comment, categories, JSON.stringify(categoryRatings)],
+      );
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === '42703' && categories.length === 0 && Object.keys(categoryRatings).length === 0) {
+        await this.db.pool.query(
+          `INSERT INTO yamu.reviews(trip_id,stars,comment)
+           SELECT id,$3,$4 FROM yamu.trips WHERE id=$1 AND rider_id=$2 AND status='completed'
+           ON CONFLICT DO NOTHING`,
+          [a.tripId, actor.id, a.stars, a.comment],
+        );
+      } else {
+        throw error;
+      }
+    }
+    const savedRow = (await this.db.pool.query<{
+      stars: number;
+      comment: string;
+      categories: unknown;
+      categoryRatings: unknown;
+    }>(
+      `SELECT v.stars, v.comment,
+         COALESCE(to_jsonb(v)->'categories', '[]'::jsonb) AS categories,
+         COALESCE(to_jsonb(v)->'category_ratings', '{}'::jsonb) AS "categoryRatings"
+       FROM yamu.reviews v JOIN yamu.trips t ON t.id=v.trip_id
+       WHERE t.id=$1 AND t.rider_id=$2`,
+      [a.tripId, actor.id],
+    )).rows[0];
+    if (!savedRow) throw new NotFoundException('Completed ride not found.');
+    const saved = {
+      stars: savedRow.stars,
+      comment: savedRow.comment,
+      categories: normalizeCategories(savedRow.categories),
+      categoryRatings: normalizeCategoryRatings(savedRow.categoryRatings),
+    };
+    if (
+      saved.stars !== a.stars ||
+      saved.comment !== a.comment ||
+      !sameTagSet(saved.categories, categories) ||
+      !sameCategoryRatings(saved.categoryRatings, categoryRatings)
+    ) {
+      throw new ConflictException('Already rated. Reopen ride history.');
+    }
     return saved;
   }
 
@@ -153,7 +276,10 @@ export class FeedbackController {
     const a = parse(z.strictObject({list:z.enum(['active','resolved','reviews']),before:z.uuid().nullish()}),body);
     if (a.list==='reviews') {
       const result = await this.db.pool.query(`
-        SELECT v.trip_id AS id,v.trip_id AS "tripId",v.created_at AS "createdAt",v.stars,v.comment,d.display_name AS driver
+        SELECT v.trip_id AS id,v.trip_id AS "tripId",v.created_at AS "createdAt",v.stars,v.comment,
+          COALESCE(to_jsonb(v)->'categories','[]'::jsonb) AS categories,
+          COALESCE(to_jsonb(v)->'category_ratings','{}'::jsonb) AS "categoryRatings",
+          d.display_name AS driver
         FROM yamu.reviews v JOIN yamu.trips t ON t.id=v.trip_id JOIN yamu.accounts d ON d.id=t.driver_id
         WHERE $1::uuid IS NULL OR (v.created_at,v.trip_id)<(SELECT created_at,trip_id FROM yamu.reviews WHERE trip_id=$1)
         ORDER BY v.created_at DESC,v.trip_id DESC LIMIT 11`,[a.before]);

@@ -20,10 +20,25 @@ const { publicKey, privateKey } = await generateKeyPair('ES256');
 const jwk = { ...await exportJWK(publicKey), kid: 'p0-test', alg: 'ES256' };
 
 let lastSms = null;
+let refunds=0;
+let rejectRefund=true;
+let invalidSmsResponse=false;
 const mockServer = createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const body = Buffer.concat(chunks).toString('utf8');
+  if(req.url==='/merchant/v1/oauth/token'){
+    assert.equal(req.headers.authorization,'Basic '+Buffer.from('local-id:local-secret').toString('base64'));
+    assert.equal(body,'grant_type=client_credentials');
+    res.end(JSON.stringify({access_token:'local-token'}));return;
+  }
+  if(req.url==='/merchant/v1/payment/refund'){
+    assert.equal(req.headers.authorization,'Bearer local-token');
+    assert.equal(JSON.parse(body).payment_id,'PH-TXN-887766');
+    refunds++;
+    res.end(JSON.stringify(rejectRefund?{status:-1}:{status:1,data:560034010257}));return;
+  }
+  if(invalidSmsResponse&&req.url==='/sms/send'){res.end('<html>Service unavailable</html>');return;}
   if (req.url === '/sms/send' && req.method === 'POST') {
     lastSms = { auth: req.headers.authorization, body: JSON.parse(body) };
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'success', data: { uid: 'txlk-999' } }));
@@ -100,6 +115,8 @@ before(async () => {
       TEXTLK_API_TOKEN: 'test-textlk-token',
       TEXTLK_SENDER_ID: 'YamuTaxi',
       TEXTLK_BASE_URL: `http://127.0.0.1:${mockPort}`,
+      PAYHERE_APP_ID:'local-id',PAYHERE_APP_SECRET:'local-secret',
+      PAYHERE_LOCAL_MERCHANT_URL:'http://127.0.0.1:'+mockPort,
       PAYHERE_MERCHANT_ID: merchantId,
       PAYHERE_MERCHANT_SECRET: merchantSecret,
       PAYHERE_SANDBOX: 'true',
@@ -210,12 +227,18 @@ test('P0-PayHere: Local LKR card checkout, auto-submit redirect HTML, MD5 IPN ve
   const afterTrip = await call('GET', `/v1/trips/${trip.body.id}`, riderId);
   assert.equal(afterTrip.body.paymentStatus, 'paid');
   const refund=()=>call('POST','/v1/admin/payments/trips/'+trip.body.id+'/refund',adminId,{});
-  for(const provider of ['lankaqr','payhere']){
-    await db.query('UPDATE yamu.trip_payments SET provider=$2 WHERE trip_id=$1',[trip.body.id,provider]);
-    const result=await refund();
-    assert.equal(result.status,409);
-    assert.match(result.body.message,/original payment provider/);
-  }
+  await db.query("UPDATE yamu.trip_payments SET provider='lankaqr' WHERE trip_id=$1",[trip.body.id]);
+  assert.match((await refund()).body.message,/original payment provider/);
+  assert.equal(refunds,0);
+  await db.query("UPDATE yamu.trip_payments SET provider='payhere' WHERE trip_id=$1",[trip.body.id]);
+  assert.equal((await refund()).status,409);
+  assert.equal((await call('GET','/v1/trips/'+trip.body.id,riderId)).body.paymentStatus,'paid');
+  rejectRefund=false;
+  const outcomes=await Promise.all([refund(),refund()]);
+  assert.ok(outcomes.some(r=>r.body.refundId==='560034010257'));
+  assert.equal((await refund()).body.refundId,'560034010257');
+  assert.equal(refunds,2);
+  assert.equal((await db.query("SELECT 1 FROM yamu.staff_access_events WHERE target_id=$1 AND action='payhere_refund'",[riderId])).rowCount,1);
   for(const status_code of ['-3','2']){
     const order_id=session.body.sessionId;
     const md5sig=md5(merchantId+order_id+'1500.00LKR'+status_code+md5(merchantSecret));
@@ -254,6 +277,9 @@ test('SMS stays disabled without Supabase session configuration',async()=>{
   try{
     Object.assign(process.env,values);
     assert.equal(textLkEnabled(),true);
+    process.env.TEXTLK_SENDER_ID='TextLKDemo';
+    assert.equal(textLkEnabled(),false);
+    process.env.TEXTLK_SENDER_ID=values.TEXTLK_SENDER_ID;
     for(const key of Object.keys(values)){
       delete process.env[key];
       assert.equal(textLkEnabled(),false);
@@ -262,6 +288,41 @@ test('SMS stays disabled without Supabase session configuration',async()=>{
   } finally {
     for(const key of Object.keys(values)){
       if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];
+    }
+  }
+});
+
+test('Text.lk invalid success response never reports OTP sent',async()=>{
+  invalidSmsResponse=true;
+  try{
+    const res=await call('POST','/v1/auth/sms/send',null,{phone:'0777654321',role:'driver'});
+    assert.equal(res.status,503);
+    assert.ok(!res.body.sent);
+  }finally{invalidSmsResponse=false;}
+});
+
+test('Unverified bank adapters and non-sandbox staging checkout stay disabled',async()=>{
+  const {payHereEnabled,payHereRefundEnabled}=await import('../dist/payhere.js');
+  const {lankaQrEnabled}=await import('../dist/lankaqr.js');
+  const old={...process.env};
+  const settings={APP_ENV:'staging',PAYHERE_MERCHANT_ID:'fake',PAYHERE_MERCHANT_SECRET:'test',
+    PUBLIC_API_URL:'https://example.test',PAYHERE_SANDBOX:'false',PAYHERE_APP_ID:'',PAYHERE_APP_SECRET:'',
+    LANKAQR_MERCHANT_ID:'test',LANKAQR_MERCHANT_NAME:'QA',LANKAQR_BANK_BIN:'test',LANKAQR_MERCHANT_CITY:'Kandy',
+    LANKAQR_WEBHOOK_SECRET:'test',LANKAQR_ADAPTER_VERIFIED:'false'};
+  try{
+    Object.assign(process.env,settings);
+    assert.equal(payHereEnabled(),false);
+    process.env.PAYHERE_SANDBOX='true';
+    assert.equal(payHereEnabled(),true);
+    assert.equal(payHereRefundEnabled(),false);
+    assert.equal(lankaQrEnabled(),false);
+    process.env.LANKAQR_ADAPTER_VERIFIED='true';
+    assert.equal(lankaQrEnabled(),true);
+    delete process.env.LANKAQR_WEBHOOK_SECRET;
+    assert.equal(lankaQrEnabled(),false);
+  }finally{
+    for(const k of Object.keys(settings)){
+      if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k];
     }
   }
 });

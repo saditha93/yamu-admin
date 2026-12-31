@@ -7,7 +7,7 @@ import {Database} from './database.js';
 import {categoryCode} from './categories.js';
 import {buildLankaQrPayload,lankaQrEnabled,renderLankaQrPngBase64} from './lankaqr.js';
 
-export const balances = `SELECT a.id AS "driverId",a.display_name AS name,
+export const balances = `SELECT a.id AS "driverId",a.display_name AS name,(SELECT plate FROM yamu.driver_checks WHERE driver_id=a.id) AS plate,
  coalesce(r.gross,0)::float8 AS "grossMinor",coalesce(r.commission,0)::float8 AS "commissionMinor",coalesce(r.discount,0)::float8 AS "discountMinor",
  (coalesce(r.gross,0)-coalesce(r.commission,0))::float8 AS "netMinor",
  coalesce(e.settled,0)::float8 AS "settledMinor",
@@ -151,9 +151,9 @@ export class FinanceController {
    const onlinePayable=Math.max(0,Math.round(Number(row.onlinePayableMinor??0)));
    const offset=Math.min(cashDue,onlinePayable);
    if(offset<=0)throw new ConflictException('Driver must have both online payable earnings and unpaid cash commission to auto-offset.');
-   const ref=`AUTO-OFFSET-${new Date().toISOString().slice(0,10).replaceAll('-','')}`;
+   const ref=`AUTO-OFFSET-${new Date(Date.now()+19800000).toISOString().slice(0,10).replaceAll('-','')}`;
    await client.query(
-    `INSERT INTO yamu.driver_payouts(driver_id,amount_minor,reference,actor_id) VALUES($1,$2,$3,$4)`,
+    `INSERT INTO yamu.driver_payouts(driver_id,amount_minor,reference,actor_id,is_offset) VALUES($1,$2,$3,$4,true)`,
     [driverId,offset,`${ref} (offset against cash commission)`,actor.id],
    );
    await client.query(

@@ -30,7 +30,7 @@ export class EnterpriseController {
         COALESCE(o.accepted, 0)::int AS "offersAccepted",
         COALESCE(o.declined, 0)::int AS "offersDeclined",
         COALESCE(t.completed, 0)::int AS "tripsCompleted",
-        COALESCE(t.cancelled, 0)::int AS "tripsCancelled",
+        COALESCE(rr.releases, 0)::int AS "tripsCancelled",
         r.avg_stars::float8 AS "avgRating",
         COALESCE(r.cnt, 0)::int AS "ratingCount"
        FROM yamu.accounts a
@@ -39,16 +39,18 @@ export class EnterpriseController {
          SELECT count(*) AS total,
            count(*) FILTER (WHERE accepted_at IS NOT NULL) AS accepted,
            count(*) FILTER (WHERE declined_at IS NOT NULL) AS declined
-         FROM yamu.offers WHERE driver_id = a.id AND created_at >= now() - interval '30 days'
+         FROM yamu.offers WHERE driver_id = a.id
+           AND COALESCE(accepted_at, declined_at, expires_at) >= now() - interval '30 days'
        ) o ON true
        LEFT JOIN LATERAL (
-         SELECT count(*) FILTER (WHERE status = 'completed') AS completed,
-           count(*) FILTER (WHERE status = 'cancelled') AS cancelled
+         SELECT count(*) FILTER (WHERE status = 'completed') AS completed
          FROM yamu.trips WHERE driver_id = a.id AND updated_at >= now() - interval '30 days'
        ) t ON true
+       LEFT JOIN yamu.release_rates rr ON rr.driver_id=a.id
        LEFT JOIN LATERAL (
          SELECT avg(stars) AS avg_stars, count(*) AS cnt
-         FROM yamu.reviews WHERE driver_id = a.id
+         FROM yamu.reviews rv JOIN yamu.trips reviewed ON reviewed.id = rv.trip_id
+         WHERE reviewed.driver_id = a.id
        ) r ON true
        WHERE 'driver' = ANY(a.roles) AND a.enabled
        ORDER BY COALESCE(t.completed, 0) DESC, a.display_name ASC

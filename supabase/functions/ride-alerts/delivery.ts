@@ -13,6 +13,7 @@ const messages: Record<string, string> = {
   driver_completed: "Ride finished. Your earnings have been updated.",
   offer_closed: "This ride offer is no longer available.",
   offer: "New ride offer. Open Driver to respond.",
+  requested: "Your driver could not continue. We are looking for another driver.",
   searching: "Looking for a driver for your scheduled pickup.",
   reservation_changed:
     "Your reservation could not go ahead. Open Yamu for details.",
@@ -28,6 +29,7 @@ const translated: Record<string, readonly [string,string]> = {
   driver_completed: ["ගමන අවසන්. ඔබේ ඉපැයීම් යාවත්කාලීන කර ඇත.", "பயணம் முடிந்தது. உங்கள் வருமானம் புதுப்பிக்கப்பட்டது."],
   offer_closed: ["මෙම ගමන් ඉල්ලීම තවදුරටත් ලබාගත නොහැක.", "இந்தப் பயணக் கோரிக்கை இனி கிடைக்காது."],
   offer: ["නව ගමන් ඉල්ලීමක්. පිළිතුරු දීමට යෙදුම විවෘත කරන්න.", "புதிய பயணக் கோரிக்கை. பதிலளிக்க செயலியைத் திறக்கவும்."],
+  requested: ["රියදුරුට ගමන ඉදිරියට ගෙන යා නොහැක. වෙනත් රියදුරෙකු සොයමින් සිටිමු.", "உங்கள் ஓட்டுநரால் தொடர முடியவில்லை. வேறொரு ஓட்டுநரைத் தேடுகிறோம்."],
   searching: ["කලින් වෙන් කළ ගමන සඳහා රියදුරෙකු සොයමින්.", "முன்பதிவு செய்த பயணத்திற்கு ஓட்டுநரைத் தேடுகிறோம்."],
   reservation_changed: ["වෙන් කළ ගමන සිදු කළ නොහැක. විස්තර සඳහා Yamu විවෘත කරන්න.", "முன்பதிவு செய்த பயணம் நடைபெறாது. விவரங்களுக்கு Yamu செயலியைத் திறக்கவும்."],
   assigned: ["රියදුරෙකු ඔබේ ගමන පිළිගෙන ඇත.", "ஓட்டுநர் உங்கள் பயணத்தை ஏற்றுக்கொண்டார்."],

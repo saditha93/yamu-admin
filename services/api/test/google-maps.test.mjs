@@ -85,32 +85,20 @@ test('timeout and no road do not cache a failed fare or replace the road with a 
   }
 });
 
-test('free-map fallback uses OSRM and Nominatim when Google quota is exhausted',async()=>{
+test('exhausted Google quotas never forward coordinates to other providers',async()=>{
   const env=process.env.APP_ENV,rk=process.env.GOOGLE_ROUTES_KEY,gk=process.env.GOOGLE_GEOCODING_KEY,fb=process.env.FREE_MAPS_FALLBACK,original=globalThis.fetch;
   const {addressSearch,reverseGeocode}=await import('../dist/google-maps.js');
   const exhaustedDb={pool:{query:async()=>({rowCount:0})}};
   try{
-    delete process.env.FREE_MAPS_FALLBACK;
+    process.env.FREE_MAPS_FALLBACK='1';
     process.env.APP_ENV='staging';process.env.GOOGLE_ROUTES_KEY='unit-test';process.env.GOOGLE_GEOCODING_KEY='unit-test';
-    globalThis.fetch=async url=>{
-      const href=String(url);
-      if(href.includes('router.project-osrm.org')){
-        return Response.json({code:'Ok',routes:[{distance:21400.4,duration:2410.2,geometry:'_p~iF~ps|U_ulLnnqC'}]});
-      }
-      if(href.includes('nominatim.openstreetmap.org/search')){
-        return Response.json([{display_name:'Ella Railway Station, Ella, Badulla, Sri Lanka',lat:'6.8756',lon:'81.0472'}]);
-      }
-      if(href.includes('nominatim.openstreetmap.org/reverse')){
-        return Response.json({display_name:'Badulla Town, Badulla, Sri Lanka'});
-      }
-      throw new Error('Unexpected URL: '+href);
-    };
-    const road=await roadDistance(exhaustedDb,{pickup:{latitude:6.9895,longitude:81.055},dropoff:{latitude:6.8756,longitude:81.0472}});
-    assert.deepEqual(road,{meters:21400,durationSeconds:2410,encodedPolyline:'_p~iF~ps|U_ulLnnqC'});
-    const places=await addressSearch(exhaustedDb,'Ella Station',{latitude:6.99,longitude:81.05,radiusKm:25});
-    assert.equal(places[0].label,'Ella Railway Station, Ella, Badulla, Sri Lanka');
-    const rev=await reverseGeocode(exhaustedDb,{latitude:6.9895,longitude:81.055});
-    assert.equal(rev.label,'Badulla Town, Badulla, Sri Lanka');
+    let calls=0;
+    globalThis.fetch=async()=>{calls++;throw Error('unexpected network call');};
+    const pickup={latitude:6.9895,longitude:81.055};
+    await assert.rejects(roadDistance(exhaustedDb,{pickup,dropoff:{latitude:6.8756,longitude:81.0472}}));
+    await assert.rejects(addressSearch(exhaustedDb,'Ella Station',{...pickup,radiusKm:25}));
+    await assert.rejects(reverseGeocode(exhaustedDb,pickup));
+    assert.equal(calls,0);
   }finally{
     globalThis.fetch=original;
     for(const [name,value] of [['APP_ENV',env],['GOOGLE_ROUTES_KEY',rk],['GOOGLE_GEOCODING_KEY',gk],['FREE_MAPS_FALLBACK',fb]]){

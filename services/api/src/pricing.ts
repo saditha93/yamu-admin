@@ -30,11 +30,17 @@ export function price(center: Point, pins: Pins, tariff: Tariff) {
 
 
 export type BookedRates = {
+  ridePackage?:{includedKm:number;hours:number};
   baseMinor:number; perKmMinor:number; pricingMode?:string; firstKmIncluded?:number;
   firstKmMinor?:number; extraKmMinor?:number; perMinMinor?:number; minFareMinor?:number; surge?:number;
 };
 
 export function roadFare(rates:BookedRates,road:{meters:number;durationSeconds:number}) {
+  if(rates.ridePackage){
+    const {hours,includedKm}=rates.ridePackage;
+    if(road.durationSeconds>hours*3600)throw new BadRequestException('Route exceeds package duration.');
+    return rates.baseMinor+Math.round(Math.max(0,road.meters-includedKm*1000)*rates.perKmMinor/1000);
+  }
   if(rates.pricingMode!=='tiered')return rates.baseMinor+Math.round(road.meters*rates.perKmMinor/1000);
   const extra=Math.max(0,road.meters/1000-(rates.firstKmIncluded??1));
   // Legacy quotes only stored the multiplied rates.

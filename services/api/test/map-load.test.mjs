@@ -86,7 +86,7 @@ before(async () => {
       PICKUP_PIN_SECRET: randomBytes(32).toString('hex'),
       GOOGLE_ROUTES_KEY: 'fixture',
       GOOGLE_GEOCODING_KEY: 'fixture',
-      FREE_MAPS_FALLBACK: '1',
+      NODE_ENV: 'test',
       OSRM_BASE_URL: `http://127.0.0.1:${osmPort}`,
       NOMINATIM_BASE_URL: `http://127.0.0.1:${osmPort}`,
     },

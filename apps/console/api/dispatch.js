@@ -9,6 +9,7 @@ const riderAction = new RegExp(`^admin/riders/${uuid}/(status|wallet)$`, 'i');
 const tripRefund = new RegExp(`^admin/payments/trips/${uuid}/refund$`, 'i');
 
 const reads = new Set([
+  'admin/operations',
   'me',
   'admin/trips',
   'admin/drivers',
@@ -17,6 +18,7 @@ const reads = new Set([
   'admin/roles',
   'admin/staff',
   'admin/settings',
+  'admin/release-policy',
   'admin/packages',
   'admin/payouts',
   'admin/landmarks',
@@ -30,6 +32,7 @@ const reads = new Set([
   'admin/places',
   'admin/schedules',
   'admin/safety',
+  'admin/safety-policy',
   'admin/privacy',
   'admin/pickup-policy',
   'admin/concurrent-rides',
@@ -40,10 +43,14 @@ const reads = new Set([
 ]);
 
 const writes = new Set([
+  'admin/operations',
+  'admin/finance/reports',
+  'admin/finance/statement',
   'staff/redeem',
   'admin/staff',
   'admin/roles',
   'admin/settings',
+  'admin/release-policy',
   'admin/packages',
   'admin/payouts',
   'admin/landmarks',
@@ -57,6 +64,7 @@ const writes = new Set([
   'admin/finance/offset',
   'admin/categories',
   'admin/safety',
+  'admin/safety-policy',
   'admin/schedules',
   'admin/places',
   'admin/feedback',
@@ -72,7 +80,7 @@ export default {
   async fetch(request) {
     const path = new URL(request.url).searchParams.get('path') ?? '';
     const allowed = request.method === 'GET'
-      ? reads.has(path) || documentPath.test(path) || driverPhotos.test(path) || sharing.test(path)
+      ? reads.has(path) || /^admin\/release-policy\?page=[1-9]\d{0,5}$/.test(path) || documentPath.test(path) || driverPhotos.test(path) || sharing.test(path)
       : request.method === 'POST' && (
           writes.has(path) || offer.test(path) || sharing.test(path) || riderAction.test(path) || tripRefund.test(path)
         );

@@ -12,7 +12,7 @@ const control = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('cancel'),id:z.uuid(),reason:z.string().trim().min(3).max(120)}),
   z.strictObject({action:z.literal('dispatch'),id:z.uuid()}),
 ]);
-const details = `SELECT s.id,s.pickup_at AS "pickupAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,coalesce(rev.fare_minor,q.fare_minor) AS "fareMinor",
+const details = `SELECT s.id,q.category_name AS "categoryName",s.pickup_at AS "pickupAt",q.pickup,coalesce(rev.dropoff,q.dropoff) AS dropoff,coalesce(rev.fare_minor,q.fare_minor) AS "fareMinor",
   coalesce(t.status,s.status) AS status,coalesce(t.cancellation_reason,s.reason) AS reason,
   s.pickup_at BETWEEN now() AND now()+interval '5 minutes' AS due,s.trip_id AS "tripId"
   FROM yamu.scheduled_rides s JOIN yamu.quotes q ON q.id=s.quote_id
@@ -50,6 +50,9 @@ export class ScheduleController {
       if (prior.rows[0]?.same) return;
       if (prior.rowCount || (await c.query('SELECT 1 FROM yamu.trips WHERE quote_id=$1',[quoteId])).rowCount)
         throw new ConflictException('This fare was already used.');
+      const pkg=quote.rows[0].map_details?.ridePackage;
+      if(pkg && !(await c.query('SELECT 1 FROM yamu.ride_packages WHERE id=$1 AND category_code=$2 AND enabled FOR SHARE',[pkg.id,pkg.categoryCode])).rowCount)
+        throw new ConflictException('Package unavailable. Choose another package.');
       const occupied=await c.query(`SELECT count(*)>=5 OR bool_or(abs(extract(epoch FROM pickup_at-$2::timestamptz))<3600) AS busy
         FROM yamu.scheduled_rides WHERE rider_id=$1 AND status='scheduled'`,[actor.id,pickupAt]);
       if (occupied.rows[0].busy) throw new ConflictException('Keep reservations an hour apart, with up to five upcoming rides.');

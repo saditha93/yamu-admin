@@ -1,4 +1,6 @@
 # Yamu Taxi — Full 3-Way Comparison & Gap Report
+
+> **27 December 2026 review.** See the [updated handoff](./HANDOFF.md) before activation. Phase 6 corrected SMS lockout and requires session configuration locally. Confirm actual delivery and session creation before activation. Local provider tests use simulated responses. Earlier completion estimates do not establish device or provider sign-off.
 **Current App vs. Approved Ceylon Heritage Prototype vs. PickMe Production (Sri Lanka)**
 
 **Last Updated:** 2026-12-26 (Sri Lanka Time)  

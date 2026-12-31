@@ -22,7 +22,7 @@ Deno.test("offers target only staging Driver and expire with the offer", () => {
 Deno.test("Rider messages contain no trip details or arbitrary event text", () => {
   for (
     const kind of [
-      "searching",
+      "searching","requested",
       "reservation_changed",
       "assigned",
       "arrived",
@@ -57,7 +57,7 @@ Deno.test("discard only confirmed invalid tokens and retry provider outages", as
 });
 
 Deno.test("both localized catalogs cover every ride notification", () => {
-  const kinds = ["driver_assigned","driver_completed","offer_closed","offer","searching",
+  const kinds = ["driver_assigned","driver_completed","offer_closed","offer","searching","requested",
     "reservation_changed","assigned","arrived","in_progress","completed","cancelled","verification"];
   const now = Date.parse(job.expires)-1000;
   for (const kind of kinds) {

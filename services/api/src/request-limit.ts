@@ -1,7 +1,7 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import type { Database } from './database.js';
 
-const perMinute = {registration: 8, maps: 30, fares: 20};
+const perMinute = {registration: 8, maps: 30, fares: 20, ride_call: 5, screen_error: 4};
 
 // Use the database clock and row lock so all API instances count the same window.
 export async function countRequest(db:Database,subject:string,operation:keyof typeof perMinute){

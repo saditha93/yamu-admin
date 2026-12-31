@@ -81,7 +81,7 @@ before(async () => {
       ...process.env,
       APP_ENV: 'local', PUBLIC_API_URL:'http://127.0.0.1:'+apiPort,
       PAYHERE_MERCHANT_ID:'123', PAYHERE_MERCHANT_SECRET:'test-secret',
-      LANKAQR_MERCHANT_ID:'local', LANKAQR_WEBHOOK_SECRET:'local-test',
+      LANKAQR_MERCHANT_ID:'local', LANKAQR_BANK_BIN:'162000',LANKAQR_MERCHANT_NAME:'Local QA',LANKAQR_MERCHANT_CITY:'Colombo', LANKAQR_WEBHOOK_SECRET:'local-test',
       PORT: String(apiPort),
       DATABASE_URL: database,
       SUPABASE_URL: `http://127.0.0.1:${authPort}`,

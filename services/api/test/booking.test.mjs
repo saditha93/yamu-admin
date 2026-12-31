@@ -22,11 +22,11 @@ let trip;
 let winner;
 let pin;
 
-async function call(actor, path, body) {
+async function call(actor, path, body, appRole) {
   const token = tokens[actor];
   const response = await fetch(url + path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { ...(appRole ? {'x-yamu-role':appRole} : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(4000),
   });
@@ -46,6 +46,14 @@ before(async () => {
   const tokenPort = await new Promise(resolve => auth.listen(0, '127.0.0.1', () => resolve(auth.address().port)));
   const issuer = `http://127.0.0.1:${tokenPort}/auth/v1`;
   tokens = {};
+  for (const [name, audience, expiry] of [
+    ['expired', 'authenticated', Math.floor(Date.now()/1000)-60],
+    ['wrongAudience', 'other', '10m'],
+  ]) {
+    tokens[name] = await new SignJWT({ aal: 'aal1' })
+      .setIssuer(issuer).setAudience(audience).setSubject(ids.rider).setExpirationTime(expiry)
+      .setProtectedHeader({ alg: 'ES256', kid: 'test' }).sign(privateKey);
+  }
   for (const [name, id] of Object.entries(ids)) {
     const role = name.replace(/2$/, '');
     await db.query('INSERT INTO yamu.accounts (id, display_name, role) VALUES ($1,$2,$3)', [id, name, role]);
@@ -113,6 +121,53 @@ test('checks health, identity, role and dispatcher MFA', async () => {
   assert.deepEqual(drivers.body.filter(driver => [ids.driver, ids.driver2].includes(driver.id)).map(driver => driver.displayName), ['driver','driver2']);
 });
 
+test('expired and wrong-audience sessions require sign-in', async () => {
+  for (const session of ['expired', 'wrongAudience']) {
+    assert.equal((await call(session, '/v1/me')).status, 401);
+  }
+});
+
+test('explicit app memberships and private response headers',async()=>{
+ for(const role of ['driver','dispatcher','rider']){
+   assert.deepEqual((await call(role,'/v1/me')).body.roles,[role]);
+ }
+ assert.equal((await call('rider','/v1/me',undefined,'driver')).body.role,'rider');
+ assert.equal((await call('rider','/v1/trips/active',undefined,'driver')).status,403);
+ assert.equal((await call('driver','/v1/trips/active',undefined,'rider')).status,403);
+ for(const token of [tokens.rider,'invalid']){
+   const res=await fetch(url+'/v1/me',{headers:{Authorization:'Bearer '+token}});
+   assert.equal(res.headers.get('referrer-policy'),'no-referrer');
+   assert.equal(res.headers.has('x-powered-by'),false);
+   assert.match(res.headers.get('cache-control'),/no-store/);
+   assert.equal(res.headers.get('x-content-type-options'),'nosniff');
+   await res.text();
+ }
+});
+
+test('operational incidents are private, bounded, versioned and reopen on recurrence',async()=>{
+ const path='/v1/admin/operations',report='/v1/screen-error';
+ for(const role of ['rider','driver','staffWithoutMfa'])assert.equal((await call(role,path)).status,403);
+ assert.equal((await call('rider',report,{message:'private'})).status,400);
+ assert.equal((await call('dispatcher',report,{})).status,403);
+ const read=async()=> (await call('dispatcher',path)).body;
+ assert.equal((await call('rider',report,{})).status,201);
+ const first=await read();
+ assert.ok(first.requests>0&&first.p95>=0&&first.databaseMs>=0);
+ const incident=first.incidents.find(i=>i.kind==='rider');
+ assert.equal(incident.state,'open');
+ const update=state=>call('dispatcher',path,{kind:'rider',version:incident.version,state});
+ assert.equal((await update('resolved')).status,409);
+ assert.deepEqual((await Promise.all([update('reviewing'),update('reviewing')])).map(r=>r.status).sort(),[201,409]);
+ assert.equal((await call('dispatcher',path,{kind:'rider',version:incident.version+1,state:'resolved'})).status,201);
+ for(let i=0;i<3;i++)assert.equal((await call('rider',report,{})).status,201);
+ assert.equal((await call('rider',report,{})).status,429);
+ const latest=await read();
+ assert.equal(latest.history[0].state,'resolved');
+ const reopened=latest.incidents.find(i=>i.kind==='rider');
+ assert.equal(reopened.state,'open');assert.equal(reopened.occurrences,3);
+ assert.ok(!JSON.stringify(latest).includes(ids.rider));
+});
+
 test('staff invitations are single-use, email-bound, MFA-protected and enforce scope',async()=>{
   const id=randomUUID();
   const email='finance@example.test';
@@ -141,6 +196,47 @@ test('staff invitations are single-use, email-bound, MFA-protected and enforce s
   assert.equal((await call('dispatcher',path,{action:'access',id,enabled:true})).status,200);
   assert.equal((await call('invitee','/v1/me')).status,200);
 });
+test('staff invitation replacement, expiry, revocation, suspension and role boundaries', async()=>{
+ const id=randomUUID(),email='staff-'+id+'@example.test',path='/v1/admin/staff';
+ const staff=body=>call('dispatcher',path,body);
+ const invite=async(scope='dispatch')=>(await staff({action:'invite',name:'Local operator',scope,email})).body.token;
+ const redeem=token=>call('operator','/v1/staff/redeem',{token});
+ const issuer=`http://127.0.0.1:${auth.address().port}/auth/v1`;
+ tokens.operator=await new SignJWT({aal:'aal2'}).setIssuer(issuer).setAudience('authenticated').setSubject(id).setExpirationTime('10m').setProtectedHeader({alg:'ES256',kid:'test'}).sign(privateKey);
+ await db.query('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())',[id,email]);
+ const first=await invite(),second=await invite();
+ assert.equal((await redeem(first)).status,403);
+ const team=(await staff()).body;
+ assert.equal(team.staff.find(row=>row.self).id,ids.dispatcher);
+ const revoke={action:'revoke',id:team.invites.find(row=>row.email===email&&!row.revokedAt).id};
+ assert.equal((await staff(revoke)).status,200);
+ assert.equal((await staff(revoke)).status,409);
+ assert.equal((await redeem(second)).status,403);
+ const expired=await invite();
+ await db.query("UPDATE yamu.staff_invites SET expires_at=now()-interval '1 second' WHERE email=$1",[email]);
+ assert.equal((await redeem(expired)).status,403);
+ const valid=await invite();
+ assert.deepEqual((await Promise.all([redeem(valid),redeem(valid)])).map(x=>x.status).sort(),[200,403]);
+ const photos='drivers/'+ids.driver+'/photos';
+ for(const [scope,allowed] of Object.entries({dispatch:['trips','drivers'],verification:['verifications',photos],
+   finance:['finance','payouts'],support:['safety','riders']})){
+  assert.equal((await staff({action:'scope',scope,id})).status,200);
+  for(const endpoint of ['staff','trips','drivers','finance','payouts','safety','riders','verifications',photos]){
+   const result=await call('operator','/v1/admin/'+endpoint);
+   assert.equal(result.status,allowed.includes(endpoint)?200:403,scope+' '+endpoint);
+  }
+ }
+ assert.equal((await staff({action:'access',id:ids.dispatcher,enabled:false})).status,409);
+ assert.equal((await staff({action:'access',id,enabled:false})).status,200);
+ const reInvite=await invite('admin');
+ assert.equal((await redeem(reInvite)).status,403);
+ assert.equal((await call('operator','/v1/me')).status,403);
+ const events=(await db.query("SELECT action,detail FROM yamu.staff_access_events WHERE detail LIKE 'Local operator%'")).rows;
+ assert.ok(events.some(e=>e.action==='invitation revoked'));
+ assert.ok(events.some(e=>e.action==='invitation created'));
+ for(const code of [first,second,valid,reInvite])assert.ok(!JSON.stringify(events).includes(code));
+});
+
 test('mobile profiles are private, can edit only their own display name and preserve role',async()=>{
   const path='/v1/account/profile';
   assert.equal((await call(null,path)).status,401);
@@ -216,6 +312,9 @@ test('freezes fare, rejects expired quotes and deduplicates simultaneous booking
   assert.equal(a.body.id, b.body.id);
   assert.equal(a.body.fareMinor, 175000);
   assert.equal((await call('rider', '/v1/trips', { quoteId: await makeQuote('rider') })).status, 409);
+  for (const changed of [{paymentMethod:'wallet'}, {discountMinor:1}]) {
+    assert.equal((await call('rider','/v1/trips',{quoteId,...changed})).status,409);
+  }
   trip = a.body.id;
 });
 
@@ -223,10 +322,9 @@ test('awards one driver in a concurrent accept and keeps the pickup PIN private'
   const offers = await Promise.all(['driver', 'driver2'].map(driver =>
     call('dispatcher', `/v1/admin/trips/${trip}/offers`, { driverId: ids[driver] })));
   assert.deepEqual(offers.map(item => item.status), [200, 200]);
-  const [a, b] = await Promise.all([
-    call('driver', `/v1/offers/${offers[0].body.id}/accept`, {}),
-    call('driver2', `/v1/offers/${offers[1].body.id}/accept`, {}),
-  ]);
+  const accept = i => call(i ? 'driver2' : 'driver', '/v1/offers/'+offers[i].body.id+'/accept', {});
+  const [a, b, againA, againB] = await Promise.all([accept(0),accept(1),accept(0),accept(1)]);
+  assert.deepEqual([againA.status,againB.status],[a.status,b.status]);
   assert.deepEqual([a.status, b.status].sort(), [200, 409]);
   winner = a.status === 200 ? 'driver' : 'driver2';
   const expected = { name: 'Test', plate: ids[winner].slice(0,8), vehicle: 'Car', colour: 'Blue' };
@@ -338,7 +436,7 @@ test('trusted contacts are private, validated, editable and capped for both role
 
 test('SOS is idempotent, records current trip and GPS, and requires MFA dispatcher ownership',async()=>{
   const path='/v1/safety/incident',admin='/v1/admin/safety';
-  const data={requestId:randomUUID(),category:'Unsafe situation',location:{latitude:6.9,longitude:80.1,capturedAt:Date.now()}};
+  const data={tripId:trip,requestId:randomUUID(),category:'Unsafe situation',location:{latitude:6.9,longitude:80.1,capturedAt:Date.now()}};
   const [one,two]=await Promise.all([call('rider',path,data),call('rider',path,data)]);
   assert.equal(one.status,200);assert.equal(one.body.id,two.body.id);assert.equal(one.body.tripId,trip);
   assert.equal((await call('rider',path,{...data,requestId:randomUUID()})).body.id,one.body.id);
@@ -365,9 +463,15 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin: wrong })).status, 409);
   assert.equal((await db.query('SELECT failed_pin_attempts FROM yamu.trips WHERE id = $1', [trip])).rows[0].failed_pin_attempts, 1);
   assert.equal((await call(winner, `/v1/trips/${trip}/start`, { pin })).body.status, 'in_progress');
-  const attempts = await Promise.all(Array.from({ length: 2 }, () => call(winner, `/v1/trips/${trip}/complete`, {})));
+  const [cancel, ...attempts] = await Promise.all([
+    call('rider','/v1/trips/'+trip+'/cancel',{}),
+    ...Array.from({length: 4}, () => call(winner, '/v1/trips/'+trip+'/complete', {})),
+  ]);
+  assert.equal(cancel.status,409);
+  assert.ok(attempts.every(item=>item.status===200 && item.body.cashRecordedAt));
+  assert.equal(new Set(attempts.map(item=>item.body.cashRecordedAt)).size,1);
   assert.equal((await call('rider','/v1/trips/'+trip)).body.pickupIdentity,undefined);
-  assert.deepEqual(attempts.map(item => item.body.status), ['completed', 'completed']);
+  assert.ok(attempts.every(item => item.body.status === 'completed'));
   assert.equal((await db.query('SELECT * FROM yamu.cash_receipts WHERE trip_id = $1', [trip])).rowCount, 1);
   assert.equal((await db.query('SELECT * FROM yamu.trip_locations WHERE trip_id = $1', [trip])).rowCount, 0);
   assert.equal((await call(winner, '/v1/trips/' + trip + '/location',
@@ -375,6 +479,39 @@ test('validates PIN, persists attempts and records a single cash receipt on retr
   const list = (await call('dispatcher', '/v1/admin/trips')).body;
   assert.equal(list.find(item => item.id === trip).fareMinor, 175000);
   assert.ok(list.find(item => item.id === trip).cashRecordedAt);
+});
+
+test('safety preferences are opt-in, policy changes require admin and matching version',async()=>{
+  const prefs='/v1/safety/preferences',policy='/v1/admin/safety-policy';
+  assert.equal((await call('rider',prefs)).body.checks,false);
+  assert.equal((await call('rider',prefs,{checks:true,reminders:true})).body.checks,true);
+  assert.equal((await call('rider2',prefs)).body.reminders,false);
+  assert.equal((await call('rider',policy)).status,403);
+  const version=(await call('dispatcher',policy)).body.version;
+  const input={version,checks:false,reminders:false,ratings:false,minutes:7};
+  assert.equal((await call('dispatcher',policy,{...input,minutes:2})).status,400);
+  assert.equal((await call('dispatcher',policy,input)).status,200);
+  assert.equal((await call('dispatcher',policy,input)).status,409);
+  assert.equal((await call('rider',prefs)).body.allowChecks,false);
+  assert.equal((await call(winner,'/v1/passenger-reviews',{tripId:trip,stars:5})).status,409);
+  assert.equal((await call('dispatcher',policy,{version:version+1,checks:true,reminders:true,ratings:true,minutes:5})).status,200);
+});
+
+test('only completing driver can review a passenger once and individual ratings stay private',async()=>{
+  const path='/v1/passenger-reviews',data={tripId:trip,stars:4};
+  assert.equal((await call('rider',path,data)).status,403);
+  assert.equal((await call(winner==='driver'?'driver2':'driver',path,data)).status,409);
+  assert.equal((await call(winner,path,{...data,stars:0})).status,400);
+  const result=await Promise.all([call(winner,path,data),call(winner,path,data)]);
+  assert.deepEqual(result.map(r=>r.status),[200,200]);
+  assert.equal((await call(winner,path,{...data,stars:1})).status,409);
+  for(const role of ['rider',winner]){
+    const expected=role===winner?4:undefined;
+    assert.equal((await call(role,'/v1/history')).body.items[0].passengerStars,expected);
+    assert.equal((await call(role,'/v1/trips/'+trip)).body.passengerStars,expected);
+  }
+  assert.equal((await call('rider','/v1/safety/preferences')).body.average,null);
+  assert.equal((await call('dispatcher','/v1/admin/safety-policy')).body.count,1);
 });
 
 test('completed rides invalidate public shares and cannot create new links',async()=>{
@@ -390,6 +527,8 @@ test('shows the same cash receipt only to the ride participants', async () => {
   assert.equal(rider.body.length, 1);
   assert.equal(rider.body[0].id, trip);
   assert.equal(rider.body[0].fareMinor, 175000);
+  const crm=(await call('dispatcher','/v1/admin/riders')).body.find(row=>row.id===ids.rider);
+  assert.equal(Number(crm.spendMinor),rider.body[0].fareMinor);
   assert.ok(rider.body[0].cashRecordedAt);
   assert.deepEqual((await call('rider2', '/v1/receipts')).body, []);
   assert.deepEqual((await call(winner === 'driver' ? 'driver2' : 'driver', '/v1/receipts')).body, []);
@@ -501,6 +640,68 @@ test('automatic offers require configured routes and fresh nearby drivers, with 
   await call('driver2', presence, { point: null });
 });
 
+test('driver release keeps the booking, isolates the old assignment and dispatches a replacement once',async()=>{
+  const mode=enabled=>call('dispatcher','/v1/admin/matching',{routeId,enabled});
+  await mode(true);
+  const presence=(who,latitude)=>call(who,'/v1/drivers/me/presence',{point:{latitude,longitude:81,capturedAt:Date.now()}});
+  await presence('driver',7.001);
+  const ride=(await call('rider','/v1/trips',{quoteId:await makeQuote('rider')})).body;
+  const path='/v1/trips/'+ride.id;
+  const offers=async who=>(await call(who,'/v1/drivers/me/offers')).body.filter(o=>o.tripId===ride.id);
+  const accept=(who,offer)=>call(who,'/v1/offers/'+offer.id+'/accept',{});
+  const original=(await offers('driver'))[0];
+  assert.ok(original);
+  await presence('driver2',7.002);
+  const oldOffer=(await call('dispatcher','/v1/admin/trips/'+ride.id+'/offers',{driverId:ids.driver2})).body;
+  const assigned=await accept('driver',original);
+  assert.equal(assigned.status,200);
+  const release=(who,version)=>call(who,path+'/release',{reason:'vehicle',version});
+  assert.equal((await release('driver2',assigned.body.version)).status,404);
+  assert.equal((await release('rider',assigned.body.version)).status,403);
+  const message={id:randomUUID(),message:'First driver only'};
+  assert.equal((await call('rider',path+'/chat',message)).status,200);
+  const link=(await call('driver',path+'/sharing',{action:'create'})).body.token;
+  await call('driver',path+'/location',{latitude:7,longitude:81,capturedAt:Date.now()});
+  const arrival=(await call('driver',path+'/arrive',{})).body;
+  assert.equal((await release('driver',assigned.body.version)).status,409);
+  const retry=()=>release('driver',arrival.version);
+  const results=await Promise.all([retry(),retry()]);
+  assert.deepEqual(results.map(r=>r.status),[200,200],JSON.stringify(results));
+  const rider=async()=>(await call('rider',path)).body;
+  const waiting=await rider();
+  assert.equal(waiting.status,'requested');
+  assert.equal(waiting.dispatchRound,1);
+  assert.equal(waiting.fareMinor,ride.fareMinor);
+  assert.equal(waiting.cancellationMinor,0);
+  for(const key of ['pickupIdentity','driverLocation','pickupPin','arrivedAt','releases'])assert.equal(waiting[key],undefined,key);
+  assert.equal((await call('driver',path)).status,404);
+  await presence('driver',7);
+  assert.deepEqual(await offers('driver'),[]);
+  assert.equal((await call('dispatcher','/v1/admin/trips/'+ride.id+'/offers',{driverId:ids.driver})).status,409);
+  assert.equal((await accept('driver',original)).status,409);
+  assert.equal((await accept('driver2',oldOffer)).status,409);
+  const next=await offers('driver2');
+  assert.equal(next.length,1);
+  assert.equal((await accept('driver2',next[0])).status,200);
+  assert.equal((await retry()).status,200);
+  assert.equal((await rider()).status,'assigned');
+  assert.equal((await call('driver',path+'/chat')).status,404);
+  assert.deepEqual((await call('driver2',path+'/chat')).body,[]);
+  assert.equal((await call('rider',path+'/chat',{...message,id:randomUUID()})).status,409);
+  assert.equal((await call('rider',path+'/chat',{id:randomUUID(),message:'New pickup',dispatchRound:1})).status,200);
+  assert.equal((await call('driver2',path+'/chat')).body[0].body,'New pickup');
+  assert.equal((await call(null,'/v1/public/trip-share',{token:link})).status,404);
+  const admin=(await call('dispatcher','/v1/admin/trips')).body.find(t=>t.id===ride.id);
+  assert.deepEqual(admin.releases.map(r=>r.reason),['vehicle']);
+  await call('driver2',path+'/arrive',{});
+  const started=await call('driver2',path+'/start',{pin:(await rider()).pickupPin});
+  assert.equal(started.status,200);
+  assert.equal((await release('driver2',started.body.version)).status,409);
+  assert.equal((await call('driver2',path+'/complete',{})).body.fareMinor,ride.fareMinor);
+  await mode(false);
+  await call('driver','/v1/drivers/me/presence',{point:null});
+});
+
 test('simultaneous requests do not double-offer a single nearby driver', async () => {
   const mode = '/v1/admin/matching';
   assert.equal((await call('dispatcher', mode, { routeId, enabled: true })).status, 200);
@@ -516,6 +717,26 @@ test('simultaneous requests do not double-offer a single nearby driver', async (
   for (const ride of rides) await call('dispatcher', '/v1/trips/' + ride.body.id + '/cancel', {});
   await call('driver', '/v1/drivers/me/presence', { point: null });
   await call('dispatcher', mode, { routeId, enabled: false });
+});
+
+test('simultaneous dispatchers cannot reserve one driver for different waiting trips', async()=>{
+  const rides=await Promise.all(['rider','rider2'].map(async rider=>{
+    const result=await call(rider,'/v1/trips',{quoteId:await makeQuote(rider)});
+    assert.equal(result.status,200);
+    return result.body.id;
+  }));
+  const offer=i=>call(i?'dispatcher2':'dispatcher','/v1/admin/trips/'+rides[i]+'/offers',{driverId:ids.driver});
+  try {
+    const results=await Promise.all([offer(0),offer(1)]);
+    assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+    const winner=results.findIndex(r=>r.status===200);
+    assert.equal((await offer(winner)).body.id,results[winner].body.id);
+    assert.equal((await call('driver','/v1/drivers/me/offers')).body.length,1);
+    assert.equal((await call('dispatcher','/v1/trips/'+rides[winner]+'/cancel',{})).status,200);
+    assert.equal((await offer(1-winner)).status,200);
+  } finally {
+    for(const id of rides)await call('dispatcher','/v1/trips/'+id+'/cancel',{});
+  }
 });
 
 test('maps usage is dispatcher-only and concurrent quota reservations cannot exceed the limit', async()=>{
@@ -759,6 +980,11 @@ test('search timeout caps the last offer, rejects late acceptance and releases r
     assert.equal(read.body.status,'cancelled');
     assert.equal(read.body.cancellationReason,'No driver available');
   }
+  await db.query('INSERT INTO yamu.trip_payments(trip_id,rider_id,amount_minor) VALUES($1,$2,10000)',[ride.id,ids.rider]);
+  await db.query("UPDATE yamu.trip_payments SET status='failed' WHERE trip_id=$1",[ride.id]);
+  const alerts=(await call('dispatcher','/v1/admin/operations')).body.incidents;
+  for(const kind of ['booking','payment'])assert.ok(alerts.some(i=>i.kind===kind&&i.state==='open'));
+  await db.query('DELETE FROM yamu.trip_payments WHERE trip_id=$1',[ride.id]);
   assert.equal((await send()).status,409);
   const events = await db.query("SELECT actor_id FROM yamu.trip_events WHERE trip_id=$1 AND status='cancelled'",[ride.id]);
   assert.deepEqual(events.rows,[{actor_id:null}]);
@@ -904,6 +1130,62 @@ test('push registrations are private, role-bound, replaceable and removable only
   assert.equal((await db.query('SELECT 1 FROM yamu.push_devices')).rowCount,0);
 });
 
+test('secondary app receives its own localized alerts and loses access on role removal',async()=>{
+  const token='Z'.repeat(64),original=(await db.query('SELECT roles FROM yamu.accounts WHERE id=$1',[ids.rider])).rows[0].roles;
+  const roles=async list=>db.query('UPDATE yamu.accounts SET roles=$2 WHERE id=$1',[ids.rider,list]);
+  const claim='SELECT * FROM public.yamu_claim_localized_push()';
+  try {
+    await roles(['rider','driver']);
+    assert.equal((await call('rider','/v1/push/register',{role:'driver',token,language:'ta'},'driver')).status,200);
+    await db.query(`INSERT INTO yamu.push_jobs(device,event_key,kind,expires)
+      SELECT id,'check','verification',now()+interval '1 minute' FROM yamu.push_devices WHERE token=$1`,[token]);
+    const job=(await db.query(claim)).rows[0];
+    assert.deepEqual([job.role,job.language,job.token],['driver','ta',token]);
+    await db.query('UPDATE yamu.push_jobs SET available=now() WHERE id=$1',[job.job_id]);
+    await roles(['rider']);
+    assert.equal((await db.query(claim)).rowCount,0);
+  } finally {
+    await db.query('DELETE FROM yamu.push_devices WHERE token=$1',[token]);
+    await roles(original);
+  }
+});
+
+test('dual-role devices receive only their app events with independent locale and sign-out',async()=>{
+  const rider='R'.repeat(64), driver='D'.repeat(64), extra='X'.repeat(64);
+  const register='/v1/push/register', remove='/v1/push/remove';
+  const claim=async()=> (await db.query('SELECT * FROM public.yamu_claim_localized_push()')).rows
+    .map(j=>[j.kind,j.role,j.token,j.language]).sort();
+  const original=(await db.query('SELECT roles FROM yamu.accounts WHERE id=$1',[ids.driver])).rows[0].roles;
+  try {
+    await db.query("UPDATE yamu.accounts SET roles=ARRAY['driver','rider'] WHERE id=$1",[ids.driver]);
+    assert.equal((await call('driver',register,{role:'driver',token:driver,language:'ta'})).status,200);
+    assert.equal((await call('driver',register,{role:'rider',token:extra,previous:driver},'rider')).status,200);
+    await call('driver',remove,{token:driver},'rider');
+    await call('rider',register,{role:'rider',token:rider,language:'si'});
+    const quoteId=await makeQuote('rider');
+    const ride=(await call('rider','/v1/trips',{quoteId})).body.id;
+    const recovered=(await call('rider','/v1/trips/active')).body.trips.find(t=>t.quoteId===quoteId);
+    assert.equal(recovered.id,ride);
+    assert.equal((await call('rider','/v1/trips',{quoteId})).body.id,ride);
+    const offer=(await call('dispatcher','/v1/admin/trips/'+ride+'/offers',{driverId:ids.driver})).body;
+    assert.deepEqual(await claim(),[['offer','driver',driver,'ta']]);
+    await call('driver','/v1/offers/'+offer.id+'/accept',{});
+    assert.equal((await call('driver','/v1/trips/active')).body.trip.id,ride);
+    assert.equal((await call('driver','/v1/trips/active',undefined,'rider')).body.trip,null);
+    assert.equal((await call('driver','/v1/trips/'+ride,undefined,'rider')).status,404);
+    assert.deepEqual(await claim(),[['assigned','rider',rider,'si'],['driver_assigned','driver',driver,'ta']]);
+    await call('rider','/v1/trips/'+ride+'/cancel',{});
+    assert.deepEqual(await claim(),[['cancelled','driver',driver,'ta'],['cancelled','rider',rider,'si']]);
+    await call('driver',remove,{token:driver});
+    assert.deepEqual((await db.query('SELECT token FROM yamu.push_devices WHERE account_id=$1',[ids.driver])).rows,[{token:extra}]);
+  } finally {
+    await call('driver',remove,{token:extra},'rider');
+    await call('driver',remove,{token:driver});
+    await call('rider',remove,{token:rider});
+    await db.query('UPDATE yamu.accounts SET roles=$2 WHERE id=$1',[ids.driver,original]);
+  }
+});
+
 test('offer, assignment, arrival and cancellation pushes respect leases, stale state and sign-out',async()=>{
   const tokens={rider:'r'.repeat(64),driver:'d'.repeat(64),driver2:'e'.repeat(64)};
   for (const [name,token] of Object.entries(tokens)) await call(name,'/v1/push/register',{role:name.replace('2',''),token,language:name==='rider'?'si':name==='driver'?'ta':'en'});
@@ -960,6 +1242,13 @@ test('private driver review gates dispatch, invalidates old decisions and withdr
   for (const actor of ['driver','rider','staffWithoutMfa']) assert.equal((await call(actor,queue)).status,403);
   assert.equal((await call('rider',mine,form)).status,403);
   assert.equal((await call('driver',mine,{...form,insurance:'/9j/AAAA'})).status,400);
+  assert.equal((await call('driver',mine,form)).status,400);
+  for(const role of ['driver','driver2']){
+    assert.equal((await call(role,'/v1/drivers/me/photos',{profilePhoto:photo,vehiclePhoto:photo})).status,200);
+    assert.equal((await call(role,'/v1/cards',{
+      brand:'Mastercard',last4:'5555',expMonth:8,expYear:2040,holderName:'Test Driver',purpose:'commission_payout'
+    })).status,200);
+  }
   assert.equal((await call('driver',mine,{...form,licenceUntil:'2001-01-01'})).status,409);
   assert.equal((await call('driver',mine,{...form,categoryCode:'unknown-class'})).status,409);
   const pending = await call('driver',mine,{...form,categoryCode:'standard'});
@@ -1181,6 +1470,7 @@ test('guest rides keep the passenger name private and clear it after completion 
   const completed = await call('driver2', path + '/complete', {});
   assert.equal(completed.body.status, 'completed');
   assert.equal(completed.body.guestName, undefined);
+  assert.equal((await call('driver2','/v1/passenger-reviews',{tripId:booked.body.id,stars:5})).status,409);
   assert.equal(completed.body.fareMinor, booked.body.fareMinor);
 
   const nextQuote = await makeQuote('rider2');
@@ -1300,6 +1590,15 @@ test('explicit additional passenger bookings are isolated and limited to three a
   assert.equal((await call(name,'/v1/trips/active')).body.trip.id,id);
  }
  assert.equal((await call('driver','/v1/trips/'+other.id)).status,404);
+ // Never infer the wrong ride when two drivers are assigned.
+ for(const [tripId,expected] of [[undefined,null],[randomUUID(),null],[other.id,other.id],[first.body.id,first.body.id]]){
+   const report=await call('rider2','/v1/safety/incident',{tripId,requestId:randomUUID(),category:'Other'});
+   assert.equal(report.status,200);
+   assert.equal(report.body.tripId,expected);
+   const id=report.body.id;
+   assert.equal((await call('dispatcher','/v1/admin/safety',{action:'acknowledge',id})).status,200);
+   assert.equal((await call('dispatcher','/v1/admin/safety',{action:'resolve',id,resolution:'Local check'})).status,200);
+ }
  const settings='/v1/admin/concurrent-rides';
  assert.equal((await call('dispatcher',settings)).body.groups.find(group=>group.riderId===ids.rider2).rides.length,3);
  assert.equal((await call('dispatcher',settings,{action:'policy',maxRides:1})).status,200);
